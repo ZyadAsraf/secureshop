@@ -3,237 +3,61 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SecureShop — Hardened E-Commerce Store</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta name="theme-color" content="#111315" />
+  <meta name="description" content="CircuitBay — Gear up. Lock down." />
+  <title>CircuitBay — Gear up. Lock down.</title>
+  <script src="/js/theme-init.js"></script>
+  <script type="module" src="/js/theme.js"></script>
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/css/tokens.css" />
+  <link rel="stylesheet" href="/css/base.css" />
+  <link rel="stylesheet" href="/css/layout.css" />
+  <link rel="stylesheet" href="/css/components.css" />
+  <link rel="stylesheet" href="/css/views.css" />
+  <script type="module" src="/js/main.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <div class="brand">
-        <span class="brand-badge">SS</span>
-        <div>
-          <strong>SecureShop</strong>
-          <small>CET431 Hardened E-Commerce</small>
-        </div>
-      </div>
-
-      <button id="menu-toggle" class="btn btn-outline mobile-only" type="button" aria-label="Toggle Navigation">Menu</button>
-
-      <nav id="main-nav" class="nav-links">
-        <button class="nav-btn active" data-view="catalogue" type="button">Catalogue</button>
-        <button class="nav-btn" data-view="cart" type="button">Cart (<span id="cart-count">0</span>)</button>
-        <button class="nav-btn auth-only hidden" data-view="account" type="button">Account &amp; Orders</button>
-        <button class="nav-btn admin-only hidden" data-view="admin" type="button">Admin Panel</button>
-        <button class="nav-btn guest-only" data-view="auth" type="button">Login / Register</button>
-        <button id="logout-btn" class="btn btn-danger auth-only hidden" type="button">Logout</button>
+  <a class="skip-link" href="#app-main">Skip to content</a>
+  <div class="announcement-bar"><p>SECURITY WEEK · FREE SHIPPING ON ORDERS OVER $100</p><a href="#/support">Get help</a></div>
+  <header class="site-header">
+    <div class="container header-main">
+      <a class="brand" href="#/" aria-label="CircuitBay home">
+        <img src="/assets/logo.svg" alt="" width="42" height="42" />
+        <span><strong>CircuitBay</strong><small>Gear up. Lock down.</small></span>
+      </a>
+      <form id="header-search" class="header-search" role="search">
+        <label class="visually-hidden" for="header-search-input">Search products</label>
+        <input id="header-search-input" name="q" type="search" maxlength="100" placeholder="Search secure gear…" />
+        <button class="button button-ink" type="submit">Search</button>
+      </form>
+      <button id="menu-toggle" class="button button-outline menu-toggle" type="button" aria-expanded="false" aria-controls="main-nav">Menu</button>
+      <nav id="main-nav" class="main-nav" aria-label="Main navigation">
+        <a class="nav-link" href="#/">Shop</a>
+        <a class="nav-link" href="#/support">Support</a>
+        <a class="nav-link" href="#/wishlist">Wishlist</a>
+        <button id="notifications-button" class="nav-link notification-link" type="button" aria-label="Notifications, none unread"><img src="/assets/icons/bell.svg" alt="" width="19" height="19" /><span id="notification-count" class="count-badge">0</span></button>
+        <a class="nav-link" href="#/cart">Cart <span id="cart-count" class="count-badge">0</span></a>
+        <a id="account-link" class="nav-link hidden" href="#/account">Account</a>
+        <a id="login-link" class="nav-link" href="#/login">Sign in</a>
+        <a id="admin-link" class="nav-link hidden" href="#/admin">Admin</a>
+        <button id="theme-toggle" class="button button-outline theme-toggle" type="button" aria-label="Switch color theme">Light mode</button>
+        <button id="logout-btn" class="button button-danger hidden" type="button">Log out</button>
       </nav>
     </div>
   </header>
-
-  <div id="user-banner" class="user-banner hidden">
-    <div class="container banner-inner">
-      <span id="user-greeting"></span>
-      <span>Store Credit Wallet: <strong id="wallet-balance">$0.00</strong></span>
-    </div>
-  </div>
-
-  <main class="container main-content">
-    <div id="toast" class="toast hidden" role="status"></div>
-
-    <!-- VIEW 1: CATALOGUE -->
-    <section id="view-catalogue" class="view active">
-      <div class="section-header">
-        <h1>Product Catalogue</h1>
-        <form id="search-form" class="search-bar">
-          <input id="search-input" type="text" maxlength="100" placeholder="Search products..." aria-label="Search products" />
-          <select id="category-filter" aria-label="Filter by category">
-            <option value="All">All Categories</option>
-            <option value="Electronics">Electronics</option>
-            <option value="Accessories">Accessories</option>
-            <option value="Apparel">Apparel</option>
-          </select>
-          <button class="btn btn-primary" type="submit">Search</button>
-        </form>
-      </div>
-
-      <div id="product-grid" class="grid"></div>
-
-      <!-- Product Detail & Reviews Card -->
-      <div id="product-detail-card" class="card hidden">
-        <div class="detail-top">
-          <div>
-            <h2 id="detail-name"></h2>
-            <p id="detail-category" class="muted"></p>
-            <p id="detail-desc"></p>
-            <p class="price-lg" id="detail-price"></p>
-            <p class="muted" id="detail-stock"></p>
-          </div>
-          <div class="detail-actions">
-            <button id="detail-add-btn" class="btn btn-primary" type="button">Add to Cart</button>
-            <button id="detail-close-btn" class="btn btn-outline" type="button">Close</button>
-          </div>
-        </div>
-        <hr />
-        <h3>Customer Reviews</h3>
-        <div id="reviews-list" class="stack"></div>
-        <form id="review-form" class="form-row auth-only hidden">
-          <select id="review-rating" aria-label="Rating">
-            <option value="5">5 Stars</option>
-            <option value="4">4 Stars</option>
-            <option value="3">3 Stars</option>
-            <option value="2">2 Stars</option>
-            <option value="1">1 Star</option>
-          </select>
-          <input id="review-message" type="text" maxlength="500" placeholder="Write a product review..." required />
-          <button class="btn btn-primary" type="submit">Submit Review</button>
-        </form>
-      </div>
-
-      <!-- Newsletter Signup Widget -->
-      <section class="card newsletter-card">
-        <div>
-          <h2>Newsletter &amp; Welcome Coupon</h2>
-          <p class="muted">Subscribe once with your email to receive a single-use 15% store coupon.</p>
-        </div>
-        <form id="newsletter-form" class="search-bar">
-          <input id="newsletter-email" type="email" maxlength="180" placeholder="you@example.com" required />
-          <button class="btn btn-primary" type="submit">Subscribe</button>
-        </form>
-        <p id="newsletter-result" class="coupon-highlight hidden"></p>
-      </section>
-    </section>
-
-    <!-- VIEW 2: LOGIN / REGISTER / VERIFY -->
-    <section id="view-auth" class="view hidden">
-      <div class="two-col">
-        <form id="login-form" class="card stack">
-          <h2>Sign In</h2>
-          <label>Email <input id="login-email" type="email" required /></label>
-          <label>Password <input id="login-password" type="password" required /></label>
-          <button class="btn btn-primary" type="submit">Log In</button>
-          <p class="muted small">Demo Customer: customer@secureshop.local / DemoCustomer#2026!<br />Demo Admin: admin@secureshop.local / DemoAdmin#2026!</p>
-        </form>
-
-        <div class="stack">
-          <form id="register-form" class="card stack">
-            <h2>Create Account</h2>
-            <label>Full Name <input id="reg-name" type="text" minlength="2" maxlength="80" required /></label>
-            <label>Email <input id="reg-email" type="email" required /></label>
-            <label>Password <input id="reg-password" type="password" minlength="10" required /></label>
-            <p class="muted small">Min 10 chars with uppercase, lowercase, number, and symbol.</p>
-            <button class="btn btn-primary" type="submit">Register</button>
-          </form>
-
-          <form id="verify-form" class="card stack">
-            <h3>Confirm Email Account</h3>
-            <label>Verification Token <input id="verify-token" type="text" required /></label>
-            <button class="btn btn-outline" type="submit">Verify Email</button>
-          </form>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 3: SHOPPING CART & CHECKOUT -->
-    <section id="view-cart" class="view hidden">
-      <h1>Shopping Cart &amp; Store Credit Checkout</h1>
-      <div class="two-col">
-        <div class="card stack">
-          <h2>Cart Items</h2>
-          <div id="cart-items" class="stack"></div>
-          <form id="coupon-form" class="search-bar auth-only hidden">
-            <input id="coupon-input" type="text" maxlength="32" placeholder="Enter coupon code" />
-            <button class="btn btn-outline" type="submit">Apply Coupon</button>
-            <button id="remove-coupon-btn" class="btn btn-outline" type="button">Remove</button>
-          </form>
-        </div>
-
-        <form id="checkout-form" class="card stack">
-          <h2>Order Summary</h2>
-          <div class="summary-line"><span>Subtotal</span><strong id="cart-subtotal">$0.00</strong></div>
-          <div class="summary-line"><span>Discount</span><strong id="cart-discount">-$0.00</strong></div>
-          <div class="summary-line total"><span>Total (Store Credit)</span><strong id="cart-total">$0.00</strong></div>
-          <label>Shipping Address <input id="checkout-address" type="text" minlength="5" maxlength="255" placeholder="10 University Ave, Cairo" required /></label>
-          <button class="btn btn-primary" type="submit">Pay with Store Credit</button>
-          <div id="order-confirmation" class="success-box hidden"></div>
-        </form>
-      </div>
-    </section>
-
-    <!-- VIEW 4: USER ACCOUNT & ORDER HISTORY -->
-    <section id="view-account" class="view hidden">
-      <h1>Account &amp; Order History</h1>
-      <div class="two-col">
-        <div class="stack">
-          <form id="profile-form" class="card stack">
-            <h2>Profile Details</h2>
-            <p class="muted">Email: <strong id="account-email"></strong> | Role: <strong id="account-role"></strong></p>
-            <label>Display Name <input id="account-name" type="text" minlength="2" maxlength="80" required /></label>
-            <button class="btn btn-primary" type="submit">Update Profile</button>
-          </form>
-
-          <form id="avatar-form" class="card stack">
-            <h3>Upload Avatar Image (.jpg / .png, max 2 MB)</h3>
-            <input id="avatar-file" type="file" accept=".jpg,.jpeg,.png" required />
-            <button class="btn btn-outline" type="submit">Upload Image</button>
-            <p id="avatar-status" class="muted small"></p>
-          </form>
-        </div>
-
-        <div class="card stack">
-          <h2>Your Order History</h2>
-          <div id="orders-list" class="stack"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VIEW 5: ADMIN PANEL -->
-    <section id="view-admin" class="view hidden">
-      <h1>Admin Management Panel</h1>
-      <div class="two-col">
-        <div class="card stack">
-          <h2>Manage Users</h2>
-          <div id="admin-users-list" class="stack"></div>
-        </div>
-
-        <div class="stack">
-          <form id="admin-product-form" class="card stack">
-            <h2>Add Product</h2>
-            <label>Name <input id="admin-prod-name" type="text" required /></label>
-            <label>Description <input id="admin-prod-desc" type="text" required /></label>
-            <label>Category <input id="admin-prod-cat" type="text" value="Electronics" required /></label>
-            <label>Price ($) <input id="admin-prod-price" type="number" step="0.01" min="0.01" required /></label>
-            <label>Stock <input id="admin-prod-stock" type="number" min="0" required /></label>
-            <button class="btn btn-primary" type="submit">Create Product</button>
-          </form>
-
-          <form id="admin-coupon-form" class="card stack">
-            <h2>Create Coupon</h2>
-            <label>Code <input id="admin-coup-code" type="text" required /></label>
-            <label>Discount (%) <input id="admin-coup-pct" type="number" min="1" max="90" required /></label>
-            <label>Max Uses <input id="admin-coup-uses" type="number" min="1" required /></label>
-            <button class="btn btn-primary" type="submit">Create Coupon</button>
-          </form>
-        </div>
-      </div>
-      <div class="two-col">
-        <div class="card stack">
-          <h2>Products</h2>
-          <div id="admin-products-list" class="stack"></div>
-        </div>
-        <div class="card stack">
-          <h2>Coupons</h2>
-          <div id="admin-coupons-list" class="stack"></div>
-        </div>
-      </div>
-    </section>
+  <div id="user-banner" class="user-banner hidden"><div class="container banner-inner"><span id="user-greeting"></span><span>Store credit <strong id="wallet-balance">$0.00</strong></span></div></div>
+  <main id="app-main" class="container main-content" tabindex="-1">
+    <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
+    <div id="route-view"></div>
   </main>
-
-  <footer class="footer">
-    <div class="container">
-      <p>SecureShop — CET431 Software Security (Elsewedy University of Technology). Adapted from OWASP Juice Shop (MIT License) as hardened baseline.</p>
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div><a class="brand footer-brand" href="#/"><img src="/assets/logo.svg" alt="" width="38" height="38" /><span><strong>CircuitBay</strong><small>Gear up. Lock down.</small></span></a><p>Thoughtful tools for a more secure digital life.</p></div>
+      <div><h2>Explore</h2><a href="#/">Shop all</a><a href="#/account/orders">Order history</a><a href="#/gift-cards">Gift cards</a></div>
+      <div><h2>Need a hand?</h2><a href="#/support">Support center</a><a href="#/account">Your account</a><p>© 2026 CircuitBay</p></div>
+      <form id="newsletter-form" class="newsletter-form"><h2>Get the signal</h2><p>Product drops and practical security notes.</p><label class="visually-hidden" for="newsletter-email">Email address</label><div class="form-inline"><input id="newsletter-email" type="email" maxlength="180" placeholder="you@example.com" required /><button class="button button-accent" type="submit">Subscribe</button></div><p id="newsletter-result" class="form-note" aria-live="polite"></p></form>
     </div>
   </footer>
-
-  <script src="/app.js"></script>
+  <div id="modal-root"></div>
 </body>
 </html>

@@ -15,10 +15,10 @@ import logoutRoutes from './routes/logout'
 import resetPasswordRoutes from './routes/resetPassword'
 import searchRoutes from './routes/search'
 import reviewRoutes from './routes/showProductReviews'
+import couponRoutes from './routes/coupon'
 import basketRoutes from './routes/basket'
 import basketItemRoutes from './routes/basketItems'
 import newsletterRoutes from './routes/newsletter'
-import couponRoutes from './routes/coupon'
 import orderRoutes from './routes/order'
 import orderHistoryRoutes from './routes/orderHistory'
 import userProfileRoutes from './routes/userProfile'
@@ -95,10 +95,10 @@ export function createApp () {
   app.use(resetPasswordRoutes)
   app.use(searchRoutes)
   app.use(reviewRoutes)
+  app.use(couponRoutes)
   app.use(basketRoutes)
   app.use(basketItemRoutes)
   app.use(newsletterRoutes)
-  app.use(couponRoutes)
   app.use(orderRoutes)
   app.use(orderHistoryRoutes)
   app.use(userProfileRoutes)

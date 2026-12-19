@@ -16,6 +16,7 @@ import http from 'node:http'
 import { createApp } from '../server'
 import { seedDatabase } from '../scripts/seed'
 import { BasketItem, Coupon, Order, User, Wallet, sequelize } from '../models'
+import { signJwt } from '../lib/security'
 
 class TestClient {
   baseUrl: string
@@ -136,6 +137,11 @@ after(async () => {
 test('Functional E2E: Register, Verify Email, Login, Search, Review, Cart, Newsletter, Coupon, Checkout, Account & Admin CRUD', async () => {
   const client = new TestClient(baseUrl)
 
+  const anonymousSession = await client.request('GET', '/rest/user/session')
+  assert.equal(anonymousSession.status, 200)
+  assert.equal(anonymousSession.data.data, null)
+  assert.equal(anonymousSession.headers.get('cache-control'), 'no-store')
+
   // 1. Register new user
   const reg = await client.request('POST', '/rest/user/register', {
     json: {
@@ -167,6 +173,9 @@ test('Functional E2E: Register, Verify Email, Login, Search, Review, Cart, Newsl
   assert.equal(login.status, 200)
   const jwtCookieHeader = login.setCookies.find((c) => c.startsWith('jwt='))
   assert.ok(jwtCookieHeader && jwtCookieHeader.includes('HttpOnly') && jwtCookieHeader.includes('SameSite=Lax'))
+  const authenticatedSession = await client.request('GET', '/rest/user/session')
+  assert.equal(authenticatedSession.status, 200)
+  assert.equal((authenticatedSession.data.data as { email: string }).email, 'charlie@secureshop.local')
 
   // 2. Search & Review product
   const search = await client.request('GET', '/rest/products/search?q=FIDO2&category=Electronics')
@@ -527,4 +536,57 @@ test('T5: Login Brute-Force Rate Limiter triggers HTTP 429 after repeated failur
     if (attempt.status === 429) got429 = true
   }
   assert.equal(got429, true)
+})
+
+test('Product search validates sort, price range, and in-stock filters', async () => {
+  const client = new TestClient(baseUrl)
+  const filtered = await client.request('GET', '/rest/products/search?sort=price-asc&minPrice=4&maxPrice=10&inStock=true')
+  assert.equal(filtered.status, 200)
+  const products = filtered.data.data as Array<{ price: number, stock: number }>
+  assert.ok(products.length >= 4)
+  assert.ok(products.every((product) => product.price >= 4 && product.price <= 10 && product.stock > 0))
+  assert.deepEqual(products.map((product) => product.price), [...products.map((product) => product.price)].sort((a, b) => a - b))
+
+  const invalidRange = await client.request('GET', '/rest/products/search?minPrice=20&maxPrice=10')
+  assert.equal(invalidRange.status, 400)
+  const invalidSort = await client.request('GET', '/rest/products/search?sort=not-a-sort')
+  assert.equal(invalidSort.status, 400)
+})
+
+test('Seeded and admin-created coupons apply and remove consistently', async () => {
+  const customer = new TestClient(baseUrl)
+  const customerUser = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  customer.cookies.set('jwt', signJwt({ id: customerUser!.id, email: customerUser!.email, role: 'customer' }).token)
+
+  const seeded = await customer.request('POST', '/rest/basket/coupon', {
+    json: { code: 'welcome10' }
+  })
+  assert.equal(seeded.status, 200)
+
+  const removed = await customer.request('DELETE', '/rest/basket/coupon')
+  assert.equal(removed.status, 200)
+
+  const admin = new TestClient(baseUrl)
+  const adminUser = await User.findOne({ where: { email: 'admin@secureshop.local' } })
+  admin.cookies.set('jwt', signJwt({ id: adminUser!.id, email: adminUser!.email, role: 'admin' }).token)
+
+  const createdCode = `REG${Date.now().toString().slice(-6)}`
+  const created = await admin.request('POST', '/api/admin/coupons', {
+    json: { code: createdCode, discountPercent: 17, maxUses: 5 }
+  })
+  assert.equal(created.status, 201)
+
+  const applied = await customer.request('POST', '/rest/basket/coupon', {
+    json: { code: createdCode.toLowerCase() }
+  })
+  assert.equal(applied.status, 200)
+
+  const status = await customer.request('GET', '/rest/basket/coupon')
+  assert.equal(status.status, 200)
+  assert.equal((status.data.data as { code: string }).code, createdCode)
+
+  const expired = await customer.request('POST', '/rest/basket/coupon', {
+    json: { code: 'EXPIRED50' }
+  })
+  assert.equal(expired.status, 400)
 })

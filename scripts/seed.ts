@@ -68,10 +68,11 @@ export async function seedDatabase (force = false): Promise<void> {
 
   const productData = [
     {
-      name: 'FIDO2 Hardware Security Key',
+      name: 'FIDO2 Security Key',
       description: 'USB-C and NFC phishing-resistant multi-factor security key.',
       price: 45.0,
       category: 'Electronics',
+      slug: 'fido2-security-key',
       stock: 25
     },
     {
@@ -79,6 +80,7 @@ export async function seedDatabase (force = false): Promise<void> {
       description: 'Hardware AES-256 self-encrypting portable solid state drive.',
       price: 80.0,
       category: 'Electronics',
+      slug: 'encrypted-nvme-ssd',
       stock: 15
     },
     {
@@ -86,6 +88,7 @@ export async function seedDatabase (force = false): Promise<void> {
       description: 'Blocks RFID, NFC, and cellular tracking signals for phones and keys.',
       price: 20.0,
       category: 'Accessories',
+      slug: 'faraday-pouch',
       stock: 40
     },
     {
@@ -93,6 +96,7 @@ export async function seedDatabase (force = false): Promise<void> {
       description: 'Ultra-thin sliding camera cover for laptops and tablets.',
       price: 10.0,
       category: 'Accessories',
+      slug: 'webcam-privacy-shutter',
       stock: 100
     },
     {
@@ -100,6 +104,7 @@ export async function seedDatabase (force = false): Promise<void> {
       description: 'Power-only charging adapter preventing juice-jacking data access.',
       price: 15.0,
       category: 'Accessories',
+      slug: 'usb-c-data-blocker',
       stock: 50
     },
     {
@@ -107,6 +112,7 @@ export async function seedDatabase (force = false): Promise<void> {
       description: 'Heavyweight cotton hoodie printed with secure coding principles.',
       price: 55.0,
       category: 'Apparel',
+      slug: 'owasp-hoodie',
       stock: 18
     },
     {
@@ -114,14 +120,80 @@ export async function seedDatabase (force = false): Promise<void> {
       description: 'Water-resistant padded sleeve with hidden accessory pocket.',
       price: 35.0,
       category: 'Apparel',
+      slug: 'zero-trust-laptop-sleeve',
       stock: 30
     },
     {
-      name: 'SecureShop Mechanical Keycap Set',
+      name: 'Mechanical Keycap Set',
       description: 'PBT keycaps featuring lock and shield legends.',
       price: 25.0,
       category: 'Electronics',
+      slug: 'mechanical-keycap-set',
       stock: 20
+    },
+    {
+      name: 'Braided Cable Clip Pack',
+      description: 'Reusable low-profile cable clips that keep charging and data cables tidy.',
+      price: 4.0,
+      category: 'Accessories',
+      slug: 'braided-cable-clip-pack',
+      stock: 120
+    },
+    {
+      name: 'Anti-Static Screen Wipe Kit',
+      description: 'A soft, reusable anti-static cloth and screen-safe cleaning kit.',
+      price: 6.0,
+      category: 'Accessories',
+      slug: 'anti-static-screen-wipe-kit',
+      stock: 90
+    },
+    {
+      name: 'USB-C Dust Plug Set',
+      description: 'A set of snug-fitting plugs to keep dust out of USB-C ports.',
+      price: 5.0,
+      category: 'Accessories',
+      slug: 'usb-c-dust-plug-set',
+      stock: 110
+    },
+    {
+      name: 'Thunderbolt USB-C Security Hub',
+      description: 'A compact, shielded multi-port hub for a cleaner secure workstation.',
+      price: 110.0,
+      category: 'Electronics',
+      slug: 'thunderbolt-security-hub',
+      stock: 16
+    },
+    {
+      name: 'Mechanical Split Keyboard',
+      description: 'A configurable split keyboard built for comfortable focused work.',
+      price: 145.0,
+      category: 'Electronics',
+      slug: 'mechanical-split-keyboard',
+      stock: 12
+    },
+    {
+      name: 'Portable Hardware Backup Drive',
+      description: 'Rugged portable backup storage for keeping an offline copy close by.',
+      price: 195.0,
+      category: 'Electronics',
+      slug: 'portable-hardware-backup-drive',
+      stock: 9
+    },
+    {
+      name: 'Enterprise Hardware Token Kit',
+      description: 'A coordinated set of phishing-resistant hardware tokens for teams.',
+      price: 320.0,
+      category: 'Security Gear',
+      slug: 'enterprise-hardware-token-kit',
+      stock: 5
+    },
+    {
+      name: 'Limited Collector Edition Workbench Vault',
+      description: 'A numbered collector case for safeguarding small hardware essentials.',
+      price: 500.0,
+      category: 'Collector Editions',
+      slug: 'collector-workbench-vault',
+      stock: 2
     }
   ]
 
@@ -132,7 +204,7 @@ export async function seedDatabase (force = false): Promise<void> {
       description: item.description,
       price: item.price,
       category: item.category,
-      imageUrl: ''
+      imageUrl: `/assets/products/${item.slug}.svg`
     })
     await Quantity.create({ productId: p.id, quantity: item.stock })
     products.push(p)
@@ -204,7 +276,7 @@ export async function seedDatabase (force = false): Promise<void> {
   await OrderItem.create({
     orderId: aliceOrder.id,
     productId: products[0].id,
-    productName: products[0].name,
+    productName: 'FIDO2 Hardware Security Key',
     unitPriceAtPurchase: products[0].price,
     quantity: 1
   })
@@ -227,6 +299,34 @@ export async function seedDatabase (force = false): Promise<void> {
     unitPriceAtPurchase: products[2].price,
     quantity: 1
   })
+
+  const mixedOrder = await Order.create({
+    orderNumber: 'ORD-2026-1003',
+    userId: admin.id,
+    subtotal: 118.0,
+    discountAmount: 0,
+    totalPaid: 118.0,
+    couponId: null,
+    shippingAddress: 'CircuitBay Demo Warehouse, Cairo, Egypt',
+    status: 'Confirmed'
+  })
+
+  await OrderItem.bulkCreate([
+    {
+      orderId: mixedOrder.id,
+      productId: products[8].id,
+      productName: products[8].name,
+      unitPriceAtPurchase: products[8].price,
+      quantity: 2
+    },
+    {
+      orderId: mixedOrder.id,
+      productId: products[11].id,
+      productName: products[11].name,
+      unitPriceAtPurchase: products[11].price,
+      quantity: 1
+    }
+  ])
 
   console.log('SecureShop database seeded successfully.')
 }
