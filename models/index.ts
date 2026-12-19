@@ -321,6 +321,58 @@ CouponRedemption.init(
   }
 )
 
+export class WishlistItem extends Model {
+  declare id: number
+  declare userId: number
+  declare productId: number
+}
+
+WishlistItem.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    userId: { type: DataTypes.INTEGER, allowNull: false },
+    productId: { type: DataTypes.INTEGER, allowNull: false }
+  },
+  {
+    sequelize,
+    modelName: 'WishlistItem',
+    tableName: 'WishlistItems',
+    indexes: [{ unique: true, fields: ['userId', 'productId'] }]
+  }
+)
+
+export class ShippingAddress extends Model {
+  declare id: number
+  declare userId: number
+  declare label: string
+  declare recipientName: string
+  declare streetLine: string
+  declare city: string
+  declare postalCode: string
+  declare country: string
+  declare isDefault: boolean
+}
+
+ShippingAddress.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    userId: { type: DataTypes.INTEGER, allowNull: false },
+    label: { type: DataTypes.STRING(40), allowNull: false },
+    recipientName: { type: DataTypes.STRING(80), allowNull: false },
+    streetLine: { type: DataTypes.STRING(180), allowNull: false },
+    city: { type: DataTypes.STRING(80), allowNull: false },
+    postalCode: { type: DataTypes.STRING(20), allowNull: false },
+    country: { type: DataTypes.STRING(80), allowNull: false },
+    isDefault: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }
+  },
+  {
+    sequelize,
+    modelName: 'ShippingAddress',
+    tableName: 'ShippingAddresses',
+    indexes: [{ fields: ['userId'] }]
+  }
+)
+
 // Associations
 User.hasOne(Wallet, { foreignKey: 'userId' })
 Wallet.belongsTo(User, { foreignKey: 'userId' })
@@ -343,6 +395,14 @@ User.hasMany(Order, { foreignKey: 'userId', as: 'orders' })
 Order.belongsTo(User, { foreignKey: 'userId' })
 Order.hasMany(OrderItem, { foreignKey: 'orderId', as: 'items' })
 OrderItem.belongsTo(Order, { foreignKey: 'orderId' })
+
+User.hasMany(WishlistItem, { foreignKey: 'userId', as: 'wishlistItems' })
+WishlistItem.belongsTo(User, { foreignKey: 'userId' })
+WishlistItem.belongsTo(Product, { foreignKey: 'productId', as: 'product' })
+Product.hasMany(WishlistItem, { foreignKey: 'productId', as: 'wishlistedBy' })
+
+User.hasMany(ShippingAddress, { foreignKey: 'userId', as: 'addresses' })
+ShippingAddress.belongsTo(User, { foreignKey: 'userId' })
 
 let initialized = false
 

@@ -2,16 +2,31 @@ import { apiFetch } from '../api.js'
 import { h, toast } from '../ui.js'
 
 export async function renderWishlist (container, options = {}) {
-  container.replaceChildren(h('section', { className: 'stack' }, h('p', { className: 'eyebrow', text: 'Saved for later' }), h('h1', { text: 'Wishlist' }), h('p', { className: 'muted', text: 'Wishlist syncing will be enabled with the wishlist service in the next phase. Items selected during this visit are shown below.' })))
-  const ids = [...(options.wishlistIds || [])]
-  if (!ids.length) { container.querySelector('section').appendChild(h('p', { className: 'empty-state', text: 'Your wishlist is empty.' })); return }
-  const entries = []
-  for (const id of ids) {
-    try {
-      const response = await apiFetch(`/api/Products/${encodeURIComponent(id)}`)
-      const product = response.data
-      entries.push(h('article', { className: 'panel order-row' }, h('div', {}, h('strong', { text: product.name }), h('p', { className: 'price', text: `$${Number(product.price).toFixed(2)}` })), h('button', { className: 'button button-accent', type: 'button', text: 'Move to cart', on: { click: async () => { try { await options.addToCart(product.id); toast('Item added to cart.') } catch (error) { toast(error.message, true) } } } })))
-    } catch { /* A product removed by an administrator is skipped. */ }
+  try {
+    const response = await apiFetch('/rest/wishlist')
+    const items = response.data || []
+    const section = h('section', { className: 'stack' }, h('p', { className: 'eyebrow', text: 'Saved for later' }), h('h1', { text: 'Wishlist' }))
+
+    if (!items.length) {
+      section.append(h('p', { className: 'empty-state', text: 'Your wishlist is empty.' }))
+    } else {
+      for (const item of items) {
+        const stockLabel = item.stock > 5 ? 'In Stock' : item.stock > 0 ? `Low Stock · ${item.stock}` : 'Out of Stock'
+        const actions = h('div', { className: 'inline-actions' },
+          h('a', { className: 'button button-outline', href: `#/products/${item.productId}`, text: 'View details' }),
+          h('button', { className: 'button button-accent', type: 'button', text: 'Move to Cart', disabled: item.stock <= 0, on: { click: async () => {
+            const added = await options.addToCart?.(item.productId)
+            if (added) await options.toggleWishlist?.(item.productId)
+          } } }),
+          h('button', { className: 'button button-outline', type: 'button', text: 'Remove', on: { click: () => options.toggleWishlist?.(item.productId) } }))
+        section.append(h('article', { className: 'panel order-row wishlist-row' },
+          h('div', { className: 'inline-actions' }, h('img', { src: item.imageUrl || '/assets/logo.svg', alt: '', width: '72', height: '72' }), h('div', {}, h('strong', { text: item.name }), h('p', { className: 'price', text: `$${Number(item.price).toFixed(2)}` }), h('p', { className: 'small muted', text: stockLabel }))),
+          actions
+        ))
+      }
+    }
+    container.replaceChildren(section)
+  } catch (error) {
+    container.replaceChildren(h('p', { className: 'empty-state', text: error.message }))
   }
-  container.querySelector('section').append(...entries)
 }

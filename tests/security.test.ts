@@ -494,6 +494,14 @@ test('T10, T11, T12: File Uploads, Path Traversal, Open Redirect, SSRF, Headers 
   const okUpload = await alice.request('POST', '/rest/file-upload', { body: validForm })
   assert.equal(okUpload.status, 201)
 
+  const uploadedUrl = String(okUpload.data.url)
+  const uploadedFile = await alice.request('GET', uploadedUrl)
+  assert.equal(uploadedFile.status, 200)
+  assert.match(uploadedFile.headers.get('content-type') || '', /image\/png/i)
+
+  const missingUpload = await alice.request('GET', '/assets/uploads/00000000-0000-4000-8000-000000000000.png')
+  assert.equal(missingUpload.status, 404)
+
   // Clean up uploaded file
   const uploadedName = String(okUpload.data.filename)
   const uploadedPath = path.resolve(process.cwd(), 'uploads', uploadedName)
@@ -589,4 +597,81 @@ test('Seeded and admin-created coupons apply and remove consistently', async () 
     json: { code: 'EXPIRED50' }
   })
   assert.equal(expired.status, 400)
+})
+
+test('Step 2: Address ownership, wishlist persistence, and loyalty summary', async () => {
+  const alice = new TestClient(baseUrl)
+  const aliceUser = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  alice.cookies.set('jwt', signJwt({ id: aliceUser!.id, email: aliceUser!.email, role: 'customer' }).token)
+
+  const bob = new TestClient(baseUrl)
+  const bobUser = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  bob.cookies.set('jwt', signJwt({ id: bobUser!.id, email: bobUser!.email, role: 'customer' }).token)
+
+  const addresses = await alice.request('GET', '/rest/addresses')
+  assert.equal(addresses.status, 200)
+  const aliceAddress = (addresses.data.data as Array<{ id: number }>)[0]
+  assert.ok(aliceAddress)
+  const bobCsrf = await bob.ensureCsrf()
+
+  const bobUpdate = await bob.request('PUT', `/rest/addresses/${aliceAddress.id}`, {
+    headers: { 'X-CSRF-Token': bobCsrf },
+    json: {
+      label: 'Stolen', recipientName: 'Mallory', streetLine: '999 Wrong Street',
+      city: 'Giza', postalCode: '00000', country: 'Egypt', isDefault: false
+    }
+  })
+  assert.ok([403, 404].includes(bobUpdate.status), `Expected forbidden/not-found, got ${bobUpdate.status}`)
+  let savedAddresses = (await alice.request('GET', '/rest/addresses')).data.data as Array<{ id: number, label?: string, isDefault?: boolean }>
+  assert.ok(savedAddresses.some((address) => address.id === aliceAddress.id && address.label === 'Home'))
+
+  const bobDelete = await bob.request('DELETE', `/rest/addresses/${aliceAddress.id}`, {
+    headers: { 'X-CSRF-Token': bobCsrf }
+  })
+  assert.ok([403, 404].includes(bobDelete.status), `Expected forbidden/not-found, got ${bobDelete.status}`)
+  savedAddresses = (await alice.request('GET', '/rest/addresses')).data.data as Array<{ id: number, label?: string, isDefault?: boolean }>
+  assert.ok(savedAddresses.some((address) => address.id === aliceAddress.id && address.label === 'Home'))
+
+  const created = await alice.request('POST', '/rest/addresses', {
+    json: {
+      label: 'Office', recipientName: 'Alice Customer', streetLine: '25 Smart Security Road',
+      city: 'Cairo', postalCode: '11522', country: 'Egypt', isDefault: false
+    }
+  })
+  assert.equal(created.status, 201)
+  const officeAddress = created.data.data as { id: number }
+  const makeOfficeDefault = await alice.request('PUT', `/rest/addresses/${officeAddress.id}`, {
+    json: {
+      label: 'Office', recipientName: 'Alice Customer', streetLine: '25 Smart Security Road',
+      city: 'Cairo', postalCode: '11522', country: 'Egypt', isDefault: true
+    }
+  })
+  assert.equal(makeOfficeDefault.status, 200)
+  savedAddresses = (await alice.request('GET', '/rest/addresses')).data.data as Array<{ id: number, label?: string, isDefault?: boolean }>
+  assert.equal(savedAddresses.filter((address) => address.isDefault).length, 1)
+  assert.equal(savedAddresses.find((address) => address.id === officeAddress.id)?.isDefault, true)
+  const deleteDefault = await alice.request('DELETE', `/rest/addresses/${officeAddress.id}`)
+  assert.equal(deleteDefault.status, 200)
+  savedAddresses = (await alice.request('GET', '/rest/addresses')).data.data as Array<{ id: number, label?: string, isDefault?: boolean }>
+  assert.equal(savedAddresses.find((address) => address.id === aliceAddress.id)?.isDefault, true)
+
+  const wishlist = await alice.request('GET', '/rest/wishlist')
+  assert.equal(wishlist.status, 200)
+  const initialIds = (wishlist.data.data as Array<{ productId: number }>).map((item) => item.productId)
+  const productId = initialIds[0] || 1
+
+  const added = await alice.request('POST', '/rest/wishlist', { json: { productId } })
+  assert.ok(added.status === 200 || added.status === 201)
+  const duplicate = await alice.request('POST', '/rest/wishlist', { json: { productId } })
+  assert.equal(duplicate.status, 200)
+
+  const removed = await alice.request('DELETE', `/rest/wishlist/${productId}`)
+  assert.equal(removed.status, 200)
+
+  const loyalty = await alice.request('GET', '/rest/loyalty/summary')
+  assert.equal(loyalty.status, 200)
+  const summary = loyalty.data.data as { lifetimeSpend: number, currentTier: string, orderCount: number }
+  assert.equal(summary.currentTier, 'Bronze')
+  assert.equal(summary.orderCount, 1)
+  assert.ok(summary.lifetimeSpend >= 45)
 })

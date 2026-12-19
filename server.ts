@@ -26,6 +26,9 @@ import fileUploadRoutes from './routes/fileUpload'
 import profileImageUrlRoutes from './routes/profileImageUrlUpload'
 import redirectRoutes from './routes/redirect'
 import adminRoutes from './routes/admin'
+import addressRoutes from './routes/addresses'
+import wishlistRoutes from './routes/wishlist'
+import loyaltyRoutes from './routes/loyalty'
 
 export function createApp () {
   const app = express()
@@ -106,6 +109,9 @@ export function createApp () {
   app.use(profileImageUrlRoutes)
   app.use(redirectRoutes)
   app.use(adminRoutes)
+  app.use(addressRoutes)
+  app.use(wishlistRoutes)
+  app.use(loyaltyRoutes)
 
   // 7. Static Frontend SPA Assets
   const frontendDir = path.resolve(process.cwd(), 'frontend', 'public')

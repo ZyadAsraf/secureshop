@@ -5,6 +5,8 @@ import {
   Coupon,
   Order,
   OrderItem,
+  ShippingAddress,
+  WishlistItem,
   Product,
   Quantity,
   Review,
@@ -326,6 +328,35 @@ export async function seedDatabase (force = false): Promise<void> {
       unitPriceAtPurchase: products[11].price,
       quantity: 1
     }
+  ])
+
+  await ShippingAddress.bulkCreate([
+    {
+      userId: customer.id,
+      label: 'Home',
+      recipientName: customer.name,
+      streetLine: '10 University Ave',
+      city: 'Cairo',
+      postalCode: '11511',
+      country: 'Egypt',
+      isDefault: true
+    },
+    {
+      userId: bob.id,
+      label: 'Office',
+      recipientName: bob.name,
+      streetLine: '22 Nile Corniche',
+      city: 'Giza',
+      postalCode: '12512',
+      country: 'Egypt',
+      isDefault: true
+    }
+  ])
+
+  await WishlistItem.bulkCreate([
+    { userId: customer.id, productId: products[0].id },
+    { userId: customer.id, productId: products[2].id },
+    { userId: bob.id, productId: products[1].id }
   ])
 
   console.log('SecureShop database seeded successfully.')

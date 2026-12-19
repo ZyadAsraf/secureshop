@@ -27,7 +27,11 @@ function setUser (user) {
   document.getElementById('admin-link').classList.toggle('hidden', !isLoggedIn || user.role !== 'admin')
   document.getElementById('user-greeting').textContent = user ? `Signed in as ${user.name}` : ''
   document.getElementById('wallet-balance').textContent = user ? `$${Number(user.walletBalance || 0).toFixed(2)}` : '$0.00'
-  if (!isLoggedIn) updateCartCount(0)
+  if (!isLoggedIn) {
+    updateCartCount(0)
+    state.wishlistIds.clear()
+    setWishlistIds(state.wishlistIds)
+  }
 }
 
 function updateCartCount (count) {
@@ -42,6 +46,9 @@ async function refreshSession () {
     if (!response.data) return
     const basket = await apiFetch('/rest/basket')
     updateCartCount((basket.data.items || []).reduce((sum, item) => sum + item.quantity, 0))
+    const wishlist = await apiFetch('/rest/wishlist')
+    state.wishlistIds = new Set((wishlist.data || []).map((item) => item.productId))
+    setWishlistIds(state.wishlistIds)
   } catch {
     setUser(null)
   }
@@ -54,18 +61,27 @@ async function addToCart (productId, quantity = 1) {
     toast('Added to your cart.')
     const basket = await apiFetch('/rest/basket')
     updateCartCount((basket.data.items || []).reduce((sum, item) => sum + item.quantity, 0))
-  } catch (error) { toast(error.message, true) }
+    return true
+  } catch (error) { toast(error.message, true); return false }
 }
 
 async function toggleWishlist (productId) {
   if (!state.user) { toast('Sign in to save wishlist items.', true); navigate('login'); return }
-  if (state.wishlistIds.has(productId)) state.wishlistIds.delete(productId)
-  else state.wishlistIds.add(productId)
-  setWishlistIds(state.wishlistIds)
-  toast('Wishlist selection updated for this visit.')
-  if (window.location.hash === '#/wishlist') await renderWishlist(content, { wishlistIds: state.wishlistIds, addToCart })
-  else if (window.location.hash.startsWith('#/products/')) await routeHandler({ name: 'product', params: { id: window.location.hash.split('/').pop() } })
-  else if (!window.location.hash || window.location.hash === '#/') await renderHome(content, storefrontOptions)
+  try {
+    if (state.wishlistIds.has(productId)) {
+      await apiFetch(`/rest/wishlist/${productId}`, { method: 'DELETE' })
+      state.wishlistIds.delete(productId)
+      toast('Removed from wishlist.')
+    } else {
+      await apiFetch('/rest/wishlist', { method: 'POST', json: { productId } })
+      state.wishlistIds.add(productId)
+      toast('Added to wishlist.')
+    }
+    setWishlistIds(state.wishlistIds)
+    if (window.location.hash === '#/wishlist') await renderWishlist(content, { wishlistIds: state.wishlistIds, addToCart, toggleWishlist })
+    else if (window.location.hash.startsWith('#/products/')) await routeHandler({ name: 'product', params: { id: window.location.hash.split('/').pop() } })
+    else if (!window.location.hash || window.location.hash === '#/') await renderHome(content, storefrontOptions)
+  } catch (error) { toast(error.message, true) }
 }
 
 async function quickView (product) {
@@ -99,7 +115,7 @@ async function showRoute (route) {
   else if (route.name === 'account') await renderAccount(content, { setUser })
   else if (route.name === 'account/orders') await renderOrders(content)
   else if (route.name === 'account/returns') content.replaceChildren(h('section', { className: 'empty-state' }, h('h1', { text: 'Returns' }), h('p', { text: 'Return requests and tracking are coming in a later phase.' }), h('a', { href: '#/account/orders', text: 'View your orders' })))
-  else if (route.name === 'wishlist') await renderWishlist(content, { wishlistIds: state.wishlistIds, addToCart })
+  else if (route.name === 'wishlist') await renderWishlist(content, { wishlistIds: state.wishlistIds, addToCart, toggleWishlist })
   else if (route.name === 'gift-cards') await renderGiftCards(content)
   else if (route.name === 'support') await renderSupport(content)
   else if (route.name === 'admin') {
