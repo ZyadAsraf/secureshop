@@ -1,0 +1,530 @@
+process.env.NODE_ENV = 'test'
+process.env.DB_STORAGE = 'data/secureshop.test.sqlite'
+process.env.JWT_SECRET = 'test_jwt_secret_key_with_at_least_64_characters_for_hs256_signing_0001'
+process.env.COOKIE_SECRET = 'test_cookie_secret_key_with_at_least_32_characters_0002'
+process.env.CSRF_SECRET = 'test_csrf_secret_key_with_at_least_32_characters_0003'
+process.env.CORS_ORIGIN = 'http://localhost:3000'
+process.env.DEV_MAIL_MODE = 'console'
+process.env.AUTH_RATE_LIMIT_MAX = '5'
+process.env.ACTION_RATE_LIMIT_MAX = '100'
+
+import test, { after, before } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import http from 'node:http'
+import { createApp } from '../server'
+import { seedDatabase } from '../scripts/seed'
+import { BasketItem, Coupon, Order, User, Wallet, sequelize } from '../models'
+
+class TestClient {
+  baseUrl: string
+  cookies = new Map<string, string>()
+
+  constructor (baseUrl: string) {
+    this.baseUrl = baseUrl
+  }
+
+  private captureCookies (res: Response): string[] {
+    const rawSetCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : []
+    for (const raw of rawSetCookies) {
+      const [pair] = raw.split(';')
+      const eq = pair.indexOf('=')
+      if (eq > 0) {
+        const name = pair.slice(0, eq).trim()
+        const value = pair.slice(eq + 1).trim()
+        if (!value) {
+          this.cookies.delete(name)
+        } else {
+          this.cookies.set(name, value)
+        }
+      }
+    }
+    return rawSetCookies
+  }
+
+  cookieHeader (): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ')
+  }
+
+  async ensureCsrf (): Promise<string> {
+    if (!this.cookies.has('csrf_token')) {
+      const res = await fetch(`${this.baseUrl}/rest/csrf-token`, {
+        headers: this.cookies.size ? { Cookie: this.cookieHeader() } : {}
+      })
+      this.captureCookies(res)
+    }
+    return this.cookies.get('csrf_token') ?? ''
+  }
+
+  async request (
+    method: string,
+    urlPath: string,
+    opts: {
+      json?: unknown
+      body?: BodyInit
+      headers?: Record<string, string>
+      skipCsrf?: boolean
+    } = {}
+  ): Promise<{ status: number, data: Record<string, unknown>, headers: Headers, setCookies: string[] }> {
+    const upper = method.toUpperCase()
+    const headers: Record<string, string> = { ...(opts.headers || {}) }
+
+    if (upper !== 'GET' && upper !== 'HEAD' && !opts.skipCsrf) {
+      const csrf = await this.ensureCsrf()
+      if (!('X-CSRF-Token' in headers)) {
+        headers['X-CSRF-Token'] = csrf
+      }
+    }
+
+    if (this.cookies.size && !('Cookie' in headers)) {
+      headers.Cookie = this.cookieHeader()
+    }
+
+    let body = opts.body
+    if (opts.json !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      body = JSON.stringify(opts.json)
+    }
+
+    const res = await fetch(`${this.baseUrl}${urlPath}`, {
+      method: upper,
+      headers,
+      body,
+      redirect: 'manual'
+    })
+    const setCookies = this.captureCookies(res)
+    const text = await res.text()
+    let data: Record<string, unknown> = {}
+    try {
+      data = JSON.parse(text) as Record<string, unknown>
+    } catch {
+      data = { raw: text }
+    }
+    return { status: res.status, data, headers: res.headers, setCookies }
+  }
+}
+
+let server: http.Server
+let baseUrl = ''
+
+before(async () => {
+  await seedDatabase(true)
+  const app = createApp()
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as { port: number }
+      baseUrl = `http://127.0.0.1:${addr.port}`
+      resolve()
+    })
+  })
+})
+
+after(async () => {
+  if (server) {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+  await sequelize.close()
+  const testDb = path.resolve(process.cwd(), 'data', 'secureshop.test.sqlite')
+  if (fs.existsSync(testDb)) {
+    fs.rmSync(testDb, { force: true })
+  }
+})
+
+test('Functional E2E: Register, Verify Email, Login, Search, Review, Cart, Newsletter, Coupon, Checkout, Account & Admin CRUD', async () => {
+  const client = new TestClient(baseUrl)
+
+  // 1. Register new user
+  const reg = await client.request('POST', '/rest/user/register', {
+    json: {
+      name: 'Charlie Tester',
+      email: 'charlie@secureshop.local',
+      password: 'CharlieStrong#2026!'
+    }
+  })
+  assert.equal(reg.status, 201)
+  const verifyToken = String(reg.data.devVerificationToken)
+  assert.ok(verifyToken.length >= 32)
+
+  // Unverified login blocked (T5)
+  const preVerifyLogin = await client.request('POST', '/rest/user/login', {
+    json: { email: 'charlie@secureshop.local', password: 'CharlieStrong#2026!' }
+  })
+  assert.equal(preVerifyLogin.status, 403)
+
+  // Verify email
+  const verified = await client.request('POST', '/rest/user/verify-email', {
+    json: { token: verifyToken }
+  })
+  assert.equal(verified.status, 200)
+
+  // Login succeeds with HttpOnly cookie
+  const login = await client.request('POST', '/rest/user/login', {
+    json: { email: 'charlie@secureshop.local', password: 'CharlieStrong#2026!' }
+  })
+  assert.equal(login.status, 200)
+  const jwtCookieHeader = login.setCookies.find((c) => c.startsWith('jwt='))
+  assert.ok(jwtCookieHeader && jwtCookieHeader.includes('HttpOnly') && jwtCookieHeader.includes('SameSite=Lax'))
+
+  // 2. Search & Review product
+  const search = await client.request('GET', '/rest/products/search?q=FIDO2&category=Electronics')
+  assert.equal(search.status, 200)
+  const products = search.data.data as Array<{ id: number, price: number }>
+  assert.equal(products.length, 1)
+
+  const review = await client.request('POST', `/rest/products/${products[0].id}/reviews`, {
+    json: { rating: 5, message: 'Great hardware token!' }
+  })
+  assert.equal(review.status, 201)
+
+  // 3. Add to cart & update qty
+  const addCart = await client.request('POST', '/api/BasketItems', {
+    json: { productId: products[0].id, quantity: 1 }
+  })
+  assert.equal(addCart.status, 201)
+
+  // 4. Newsletter signup issues single-use 15% coupon
+  const news = await client.request('POST', '/rest/newsletter/subscribe', {
+    json: { email: 'charlie@secureshop.local' }
+  })
+  assert.equal(news.status, 201)
+  const couponCode = String(news.data.couponCode)
+  assert.match(couponCode, /^SS-[A-Z2-9]{4}-[A-Z2-9]{4}$/)
+
+  const applyCoupon = await client.request('POST', '/rest/basket/coupon', {
+    json: { code: couponCode }
+  })
+  assert.equal(applyCoupon.status, 200)
+
+  // 5. Checkout with store credit ($100 start - ($45 * 0.85 = $38.25) = $61.75)
+  const checkout = await client.request('POST', '/rest/checkout', {
+    json: { shippingAddress: '100 Secure Way, Cairo' }
+  })
+  assert.equal(checkout.status, 201)
+  const orderData = checkout.data.data as { totalPaid: number, remainingBalance: number }
+  assert.equal(orderData.totalPaid, 38.25)
+  assert.equal(orderData.remainingBalance, 61.75)
+
+  // 6. Profile update & order history
+  const profUpdate = await client.request('PUT', '/rest/user/profile', {
+    json: { name: 'Charlie Updated' }
+  })
+  assert.equal(profUpdate.status, 200)
+
+  const orders = await client.request('GET', '/rest/order-history')
+  assert.equal(orders.status, 200)
+  assert.equal((orders.data.data as unknown[]).length, 1)
+
+  // 7. Admin CRUD as admin@secureshop.local
+  const adminClient = new TestClient(baseUrl)
+  const adminLogin = await adminClient.request('POST', '/rest/user/login', {
+    json: { email: 'admin@secureshop.local', password: 'DemoAdmin#2026!' }
+  })
+  assert.equal(adminLogin.status, 200)
+
+  const createdProd = await adminClient.request('POST', '/api/admin/products', {
+    json: {
+      name: 'Admin Test Item',
+      description: 'Created from admin CRUD verification.',
+      category: 'Accessories',
+      price: 19.99,
+      stock: 10
+    }
+  })
+  assert.equal(createdProd.status, 201)
+
+  const createdCoupon = await adminClient.request('POST', '/api/admin/coupons', {
+    json: { code: 'ADMIN25', discountPercent: 25, maxUses: 5 }
+  })
+  assert.equal(createdCoupon.status, 201)
+
+  // Logout
+  const logout = await client.request('POST', '/rest/user/logout')
+  assert.equal(logout.status, 200)
+})
+
+test('T1 & T2: SQL Injection and NoSQL Injection Defenses', async () => {
+  const client = new TestClient(baseUrl)
+
+  // T1: SQLi on Login
+  const sqliLogin = await client.request('POST', '/rest/user/login', {
+    json: { email: "' OR 1=1--", password: 'anything' }
+  })
+  assert.equal(sqliLogin.status, 400)
+
+  // T1: SQLi UNION on Search returns zero leaked records
+  const sqliSearch = await client.request('GET', "/rest/products/search?q='))%20UNION%20SELECT%20email,password%20FROM%20Users--")
+  assert.equal(sqliSearch.status, 200)
+  assert.equal((sqliSearch.data.data as unknown[]).length, 0)
+
+  // T2: NoSQL object injection on Reviews & Order History rejected with 400
+  const alice = new TestClient(baseUrl)
+  await alice.request('POST', '/rest/user/login', {
+    json: { email: 'customer@secureshop.local', password: 'DemoCustomer#2026!' }
+  })
+  const nosqlReview = await alice.request('POST', '/rest/products/1/reviews', {
+    json: { rating: 5, message: { $ne: '' } }
+  })
+  assert.equal(nosqlReview.status, 400)
+
+  const nosqlOrder = await alice.request('GET', '/rest/order-history/%7B%22$ne%22:1%7D')
+  assert.equal(nosqlOrder.status, 400)
+})
+
+test('T3 & T9: XSS Sanitization, SSTI/Eval Removal & Strict Zod Validation', async () => {
+  const alice = new TestClient(baseUrl)
+  await alice.request('POST', '/rest/user/login', {
+    json: { email: 'customer@secureshop.local', password: 'DemoCustomer#2026!' }
+  })
+
+  // T3: Stored XSS stripped by sanitize-html
+  const xssReview = await alice.request('POST', '/rest/products/1/reviews', {
+    json: { rating: 5, message: 'Nice <script>alert(1)</script><b>item</b>!' }
+  })
+  assert.equal(xssReview.status, 201)
+  const savedMsg = String((xssReview.data.data as { message: string }).message)
+  assert.ok(!savedMsg.includes('<script>'))
+
+  // T9: SSTI payload in profile returned literally as JSON, never evaluated
+  const ssti = await alice.request('PUT', '/rest/user/profile', {
+    json: { name: '#{7*7} Alice' }
+  })
+  assert.equal(ssti.status, 200)
+  assert.equal((ssti.data.data as { name: string }).name, '#{7*7} Alice')
+
+  // T9: Extra unknown field rejected by Zod .strict()
+  const extraField = await alice.request('PUT', '/rest/user/profile', {
+    json: { name: 'Alice', role: 'admin' }
+  })
+  assert.equal(extraField.status, 400)
+
+  // T9: Removed unsafe b2bOrder eval endpoint returns 404
+  const b2b = await alice.request('POST', '/b2b/v2/orders', { json: { orderLinesData: '1+1' } })
+  assert.equal(b2b.status, 404)
+})
+
+test('T4, T5, T6, T7: CSRF, Auth Rate Limit, JWT Tampering/Logout Replay, IDOR, RBAC & Mass Assignment', async () => {
+  const alice = new TestClient(baseUrl)
+  await alice.request('POST', '/rest/user/login', {
+    json: { email: 'customer@secureshop.local', password: 'DemoCustomer#2026!' }
+  })
+
+  // T4: Missing X-CSRF-Token returns 403
+  const noCsrf = await alice.request('PUT', '/rest/user/profile', {
+    json: { name: 'Attacker' },
+    skipCsrf: true
+  })
+  assert.equal(noCsrf.status, 403)
+
+  // T5: Bcrypt hash stored in DB (never plaintext or MD5)
+  const dbAlice = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  assert.ok(dbAlice && dbAlice.passwordHash.startsWith('$2'))
+
+  // T6: Tampered alg:none JWT rejected with 401
+  const fakeHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
+  const fakePayload = Buffer.from(JSON.stringify({ sub: 1, email: 'admin@secureshop.local', role: 'admin', jti: 'x' })).toString('base64url')
+  const algNoneRes = await fetch(`${baseUrl}/rest/user/profile`, {
+    headers: { Cookie: `jwt=${fakeHeader}.${fakePayload}.` }
+  })
+  assert.equal(algNoneRes.status, 401)
+
+  // T6: Logout invalidates JWT immediately via RevokedTokens
+  const capturedJwtCookie = alice.cookies.get('jwt')
+  const logoutRes = await alice.request('POST', '/rest/user/logout')
+  assert.equal(logoutRes.status, 200)
+  const replayRes = await fetch(`${baseUrl}/rest/user/profile`, {
+    headers: { Cookie: `jwt=${capturedJwtCookie}` }
+  })
+  assert.equal(replayRes.status, 401)
+
+  // Re-login Alice for IDOR & RBAC tests
+  await alice.request('POST', '/rest/user/login', {
+    json: { email: 'customer@secureshop.local', password: 'DemoCustomer#2026!' }
+  })
+
+  // T7: Mass Assignment on registration rejected with 400
+  const massAssign = await alice.request('POST', '/rest/user/register', {
+    json: {
+      name: 'Evil',
+      email: 'evil@secureshop.local',
+      password: 'EvilPassword#2026!',
+      role: 'admin'
+    }
+  })
+  assert.equal(massAssign.status, 400)
+
+  // T7: Customer calling Admin endpoint returns 403
+  const adminAttempt = await alice.request('GET', '/api/admin/users')
+  assert.equal(adminAttempt.status, 403)
+
+  // T7: IDOR — Alice cannot read Bob's basket or Bob's order
+  const bob = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  const bobOrder = await Order.findOne({ where: { userId: bob!.id } })
+  const bobBasketItem = await BasketItem.findOne({ where: { basketId: 2 } })
+
+  const idorBasket = await alice.request('GET', '/rest/basket/2')
+  assert.equal(idorBasket.status, 403)
+
+  const idorBasketItem = await alice.request('PUT', `/api/BasketItems/${bobBasketItem!.id}`, {
+    json: { quantity: 2 }
+  })
+  assert.equal(idorBasketItem.status, 403)
+
+  const idorOrder = await alice.request('GET', `/rest/order-history/${bobOrder!.id}`)
+  assert.equal(idorOrder.status, 403)
+})
+
+test('T8: Business Logic Defenses — Negative Qty, Forged Z85 Coupon, Reuse & Parallel Wallet Race Condition', async () => {
+  const bobClient = new TestClient(baseUrl)
+  await bobClient.request('POST', '/rest/user/login', {
+    json: { email: 'bob@secureshop.local', password: 'DemoBob#2026!' }
+  })
+
+  // Negative quantity rejected
+  const negQty = await bobClient.request('POST', '/api/BasketItems', {
+    json: { productId: 1, quantity: -5 }
+  })
+  assert.equal(negQty.status, 400)
+
+  // Forged Z85 / nonexistent coupon rejected
+  const forgedCoupon = await bobClient.request('POST', '/rest/basket/coupon', {
+    json: { code: 'NOV26-99' }
+  })
+  assert.equal(forgedCoupon.status, 400)
+
+  // Newsletter duplicate rejected
+  const n1 = await bobClient.request('POST', '/rest/newsletter/subscribe', {
+    json: { email: 'bob-promo@secureshop.local' }
+  })
+  assert.equal(n1.status, 201)
+  const n2 = await bobClient.request('POST', '/rest/newsletter/subscribe', {
+    json: { email: 'BOB-PROMO@secureshop.local' }
+  })
+  assert.equal(n2.status, 409)
+
+  // Parallel Checkout Race Condition (TOCTOU): Bob has $100.00 and seeded basket item worth $80.00
+  const csrf = await bobClient.ensureCsrf()
+  const cookie = bobClient.cookieHeader()
+  const parallelResponses = await Promise.all(
+    Array.from({ length: 5 }, () =>
+      fetch(`${baseUrl}/rest/checkout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          Cookie: cookie
+        },
+        body: JSON.stringify({ shippingAddress: '22 Nile Corniche, Giza' })
+      })
+    )
+  )
+  const statuses = parallelResponses.map((r) => r.status)
+  const successCount = statuses.filter((s) => s === 201).length
+  assert.equal(successCount, 1, `Expected exactly 1 checkout to succeed, got statuses: ${statuses.join(',')}`)
+
+  const bobUser = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  const bobWallet = await Wallet.findOne({ where: { userId: bobUser!.id } })
+  assert.equal(bobWallet!.balance, 20.0)
+
+  // Coupon single-use enforcement
+  const singleUseCoupon = await Coupon.create({
+    code: 'ONCEONLY',
+    discountPercent: 10,
+    maxUses: 5,
+    usedCount: 0,
+    expiresAt: new Date(Date.now() + 86400000),
+    isActive: true
+  })
+  await bobClient.request('POST', '/api/BasketItems', { json: { productId: 4, quantity: 1 } })
+  const applyOnce = await bobClient.request('POST', '/rest/basket/coupon', {
+    json: { code: singleUseCoupon.code }
+  })
+  assert.equal(applyOnce.status, 200)
+  const payOnce = await bobClient.request('POST', '/rest/checkout', {
+    json: { shippingAddress: '22 Nile Corniche, Giza' }
+  })
+  assert.equal(payOnce.status, 201)
+  const applyTwice = await bobClient.request('POST', '/rest/basket/coupon', {
+    json: { code: singleUseCoupon.code }
+  })
+  assert.equal(applyTwice.status, 409)
+})
+
+test('T10, T11, T12: File Uploads, Path Traversal, Open Redirect, SSRF, Headers & Error Handling', async () => {
+  const alice = new TestClient(baseUrl)
+  await alice.request('POST', '/rest/user/login', {
+    json: { email: 'customer@secureshop.local', password: 'DemoCustomer#2026!' }
+  })
+
+  // T10: /ftp disabled
+  const ftp = await alice.request('GET', '/ftp/package.json%2500.md')
+  assert.equal(ftp.status, 404)
+
+  // T10: Open Redirect rejected
+  const openRedir = await alice.request('GET', '/redirect?to=https://evil.example?http://localhost:3000')
+  assert.equal(openRedir.status, 400)
+
+  // T10: Spoofed .jpg with HTML content (invalid magic bytes) rejected
+  const fakeForm = new FormData()
+  fakeForm.append('file', new Blob(['<html><script>alert(1)</script></html>'], { type: 'image/jpeg' }), 'evil.jpg')
+  const fakeUpload = await alice.request('POST', '/rest/file-upload', { body: fakeForm })
+  assert.equal(fakeUpload.status, 400)
+
+  // T11: XML/XXE upload rejected
+  const xmlForm = new FormData()
+  xmlForm.append('file', new Blob(['<?xml version="1.0"?><!DOCTYPE foo>'], { type: 'application/xml' }), 'xxe.xml')
+  const xmlUpload = await alice.request('POST', '/rest/file-upload', { body: xmlForm })
+  assert.equal(xmlUpload.status, 400)
+
+  // T10: Valid PNG magic bytes accepted
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+  const validForm = new FormData()
+  validForm.append('file', new Blob([pngBytes], { type: 'image/png' }), 'avatar.png')
+  const okUpload = await alice.request('POST', '/rest/file-upload', { body: validForm })
+  assert.equal(okUpload.status, 201)
+
+  // Clean up uploaded file
+  const uploadedName = String(okUpload.data.filename)
+  const uploadedPath = path.resolve(process.cwd(), 'uploads', uploadedName)
+  if (fs.existsSync(uploadedPath)) fs.rmSync(uploadedPath, { force: true })
+
+  // T11: SSRF endpoint blocked
+  const ssrf = await alice.request('POST', '/rest/user/avatar-url', {
+    json: { imageUrl: 'http://127.0.0.1:3000/metrics' }
+  })
+  assert.equal(ssrf.status, 400)
+
+  // T12: Helmet headers, no X-Powered-By, legacy routes 404, safe malformed JSON error
+  const home = await alice.request('GET', '/health')
+  assert.equal(home.status, 200)
+  assert.ok(home.headers.get('content-security-policy')?.includes("script-src 'self'"))
+  assert.equal(home.headers.get('x-frame-options'), 'DENY')
+  assert.equal(home.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(home.headers.get('x-powered-by'), null)
+
+  for (const legacy of ['/encryptionkeys', '/metrics', '/score-board']) {
+    const r = await alice.request('GET', legacy)
+    assert.equal(r.status, 404)
+  }
+
+  const badJson = await alice.request('POST', '/rest/user/login', {
+    body: '{bad_json',
+    headers: { 'Content-Type': 'application/json' }
+  })
+  assert.equal(badJson.status, 400)
+  assert.equal(badJson.data.code, 'INVALID_JSON')
+})
+
+test('T5: Login Brute-Force Rate Limiter triggers HTTP 429 after repeated failures', async () => {
+  const bruteClient = new TestClient(baseUrl)
+  let got429 = false
+  for (let i = 0; i < 6; i++) {
+    const attempt = await bruteClient.request('POST', '/rest/user/login', {
+      json: { email: 'nonexistent@secureshop.local', password: 'WrongPassword#1!' }
+    })
+    if (attempt.status === 429) got429 = true
+  }
+  assert.equal(got429, true)
+})
