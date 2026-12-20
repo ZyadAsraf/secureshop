@@ -27,17 +27,22 @@ export function csrfProtection (req: Request, res: Response, next: NextFunction)
     return
   }
 
-  const allowedOrigin = process.env.CORS_ORIGIN || 'http://localhost:3000'
+  const allowedOrigins = new Set(
+    (process.env.CORS_ORIGIN || 'http://localhost:3000')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean)
+  )
   const origin = req.headers.origin
   if (typeof origin === 'string') {
-    if (origin !== allowedOrigin) {
+    if (!allowedOrigins.has(origin)) {
       res.status(403).json({ error: 'Invalid request origin', code: 'CSRF_ORIGIN_MISMATCH' })
       return
     }
   } else if (typeof req.headers.referer === 'string') {
     try {
       const refererOrigin = new URL(req.headers.referer).origin
-      if (refererOrigin !== allowedOrigin) {
+      if (!allowedOrigins.has(refererOrigin)) {
         res.status(403).json({ error: 'Invalid request origin', code: 'CSRF_ORIGIN_MISMATCH' })
         return
       }

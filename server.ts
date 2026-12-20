@@ -41,6 +41,8 @@ export function createApp () {
 
   // Disable X-Powered-By header (CWE-200)
   app.disable('x-powered-by')
+  // Trust first reverse proxy hop (e.g. ngrok) for accurate client IP & HTTPS detection
+  app.set('trust proxy', 1)
 
   // 1. Security Headers via Helmet (CWE-16 / CWE-79 / Clickjacking)
   app.use(
@@ -63,12 +65,17 @@ export function createApp () {
     })
   )
 
-  // 2. Strict Single-Origin CORS Allowlist
-  const allowedOrigin = process.env.CORS_ORIGIN || 'http://localhost:3000'
+  // 2. Strict CORS Allowlist (comma-separated origins via CORS_ORIGIN)
+  const allowedOrigins = new Set(
+    (process.env.CORS_ORIGIN || 'http://localhost:3000')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean)
+  )
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin || origin === allowedOrigin) {
+        if (!origin || allowedOrigins.has(origin)) {
           callback(null, true)
         } else {
           callback(null, false)
