@@ -62,12 +62,33 @@
 .wishlist-row > .inline-actions:first-child { min-width: 0; }
 .wishlist-row img { flex: 0 0 72px; object-fit: contain; }
 .wishlist-row > .inline-actions:last-child { justify-content: flex-end; }
+.notification-drawer { position: fixed; inset: 0; z-index: 35; display: flex; justify-content: flex-end; background: rgb(0 0 0 / .55); }
+.notification-drawer.hidden { display: none; }
+.notification-drawer-content { display: grid; align-content: start; gap: 1rem; width: min(460px, 100%); height: 100%; overflow-y: auto; padding: 1.25rem; border-left: 3px solid var(--color-border); background: var(--color-bg); box-shadow: -8px 0 0 rgb(0 0 0 / .18); animation: drawer-in .18s ease-out; }
+.notification-drawer-heading, .notification-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.notification-drawer-heading h2 { margin: 0; }
+.notification-actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.notification-actions p, .notification-card p, .ticket-message p { margin-bottom: 0; }
+.notification-card { display: grid; gap: .7rem; }
+.notification-card.is-read { opacity: .76; }
+.notification-list { gap: .7rem; }
+.support-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.ticket-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; width: 100%; padding: .8rem 0; border: 0; border-top: 1px solid var(--color-muted); background: transparent; color: var(--color-text); text-align: left; cursor: pointer; }
+.ticket-row:hover .ticket-main strong { text-decoration: underline; text-decoration-color: var(--color-accent); text-decoration-thickness: 2px; }
+.ticket-main { display: grid; gap: .25rem; min-width: 0; }
+.ticket-main strong { overflow-wrap: anywhere; }
+.ticket-messages { max-width: 850px; }
+.ticket-message { display: grid; gap: .75rem; }
+.ticket-message.staff-message { border-left: 5px solid var(--color-accent); }
+@keyframes drawer-in { from { transform: translateX(16px); opacity: .7; } to { transform: translateX(0); opacity: 1; } }
 @media (max-width: 720px) {
 	.account-sidebar { position: static; }
 	.account-tab { width: auto; }
 	.checkout-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.wishlist-row { grid-template-columns: 1fr; }
 	.wishlist-row > .inline-actions:last-child { justify-content: flex-start; }
+	.support-columns { grid-template-columns: 1fr; }
+	.notification-drawer-content { padding: .8rem; }
 }
 @media (max-width: 1000px) { .product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .catalogue-toolbar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 720px) { .hero { grid-template-columns: 1fr; } .hero-art { min-height: 180px; } .collection-row { grid-template-columns: 1fr; } .trust-row { grid-template-columns: repeat(2, 1fr); } .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cart-layout, .account-layout { grid-template-columns: 1fr; } .product-detail { grid-template-columns: 1fr; } }

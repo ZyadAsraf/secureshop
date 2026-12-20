@@ -1,5 +1,6 @@
 import { apiFetch } from '../api.js'
 import { h, toast } from '../ui.js'
+import { renderNotificationCenter } from './notifications.js'
 
 function passwordStrength (password) {
   let score = 0
@@ -152,7 +153,13 @@ export async function renderAccount (container, options = {}) {
 
     const renderTab = () => {
       tabButtons.forEach((button) => button.classList.toggle('active', button.textContent === activeTab))
-      panel.replaceChildren(activeTab === 'Profile' ? profileTab() : activeTab === 'Security' ? securityTab() : activeTab === 'Addresses' ? addressTab() : activeTab === 'Orders & Returns' ? ordersTab() : activeTab === 'Loyalty' ? loyaltyTab() : h('section', { className: 'panel stack' }, h('h2', { text: 'Notifications' }), h('p', { className: 'muted', text: 'Notification center is coming in the next phase.' })))
+      if (activeTab === 'Notifications') {
+        const notificationPanel = h('div', {})
+        panel.replaceChildren(notificationPanel)
+        renderNotificationCenter(notificationPanel, { onChange: options.onNotificationsChange })
+        return
+      }
+      panel.replaceChildren(activeTab === 'Profile' ? profileTab() : activeTab === 'Security' ? securityTab() : activeTab === 'Addresses' ? addressTab() : activeTab === 'Orders & Returns' ? ordersTab() : loyaltyTab())
     }
 
     renderTab()

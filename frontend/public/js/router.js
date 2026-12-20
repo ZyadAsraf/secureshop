@@ -1,4 +1,4 @@
-const protectedRoutes = new Set(['account', 'account/orders', 'account/returns', 'wishlist', 'gift-cards', 'checkout', 'admin'])
+const protectedRoutes = new Set(['account', 'account/orders', 'account/returns', 'account/notifications', 'wishlist', 'gift-cards', 'checkout', 'admin'])
 let routeHandler = null
 let authCheck = () => false
 
@@ -16,6 +16,7 @@ export function currentRoute () {
   if (parts[0] === 'products' && parts.length === 2) return { name: 'product', params: { id: parts[1] } }
   if (parts[0] === 'account' && parts[1] === 'orders') return { name: 'account/orders', params: {} }
   if (parts[0] === 'account' && parts[1] === 'returns') return { name: 'account/returns', params: {} }
+  if (parts[0] === 'account' && parts[1] === 'notifications') return { name: 'account/notifications', params: {} }
   if (['cart', 'checkout', 'account', 'wishlist', 'gift-cards', 'support', 'admin', 'login'].includes(parts[0]) && parts.length === 1) {
     return { name: parts[0], params: Object.fromEntries(new URLSearchParams(query)) }
   }

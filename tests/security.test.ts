@@ -15,7 +15,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { createApp } from '../server'
 import { seedDatabase } from '../scripts/seed'
-import { BasketItem, Coupon, Order, User, Wallet, sequelize } from '../models'
+import { BasketItem, Coupon, Notification, Order, SupportTicket, User, Wallet, sequelize } from '../models'
 import { signJwt } from '../lib/security'
 
 class TestClient {
@@ -215,6 +215,9 @@ test('Functional E2E: Register, Verify Email, Login, Search, Review, Cart, Newsl
   const orderData = checkout.data.data as { totalPaid: number, remainingBalance: number }
   assert.equal(orderData.totalPaid, 38.25)
   assert.equal(orderData.remainingBalance, 61.75)
+  const orderNotifications = await client.request('GET', '/rest/notifications')
+  assert.equal(orderNotifications.status, 200)
+  assert.ok((orderNotifications.data.data as Array<{ title: string, message: string }>).some((item) => item.title === 'Order placed' && item.message.includes('confirmed')))
 
   // 6. Profile update & order history
   const profUpdate = await client.request('PUT', '/rest/user/profile', {
@@ -674,4 +677,107 @@ test('Step 2: Address ownership, wishlist persistence, and loyalty summary', asy
   assert.equal(summary.currentTier, 'Bronze')
   assert.equal(summary.orderCount, 1)
   assert.ok(summary.lifetimeSpend >= 45)
+})
+
+test('Step 3: Notification and support ticket ownership, validation, and event messages', async () => {
+  const alice = new TestClient(baseUrl)
+  const aliceUser = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  alice.cookies.set('jwt', signJwt({ id: aliceUser!.id, email: aliceUser!.email, role: 'customer' }).token)
+
+  const bob = new TestClient(baseUrl)
+  const bobUser = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  bob.cookies.set('jwt', signJwt({ id: bobUser!.id, email: bobUser!.email, role: 'customer' }).token)
+
+  const aliceOrder = await Order.findOne({ where: { userId: aliceUser!.id } })
+  const bobOrder = await Order.findOne({ where: { userId: bobUser!.id } })
+  const createTicket = await alice.request('POST', '/rest/support/tickets', {
+    json: { subject: 'Need setup help', category: 'product', orderId: aliceOrder!.id, body: 'Please share the setup guide.' }
+  })
+  assert.equal(createTicket.status, 201)
+  const ticketId = (createTicket.data.data as { id: number }).id
+
+  const wrongOrder = await alice.request('POST', '/rest/support/tickets', {
+    json: { subject: 'Wrong order', category: 'order', orderId: bobOrder!.id, body: 'This order is not mine.' }
+  })
+  assert.equal(wrongOrder.status, 404)
+
+  const xssTicket = await alice.request('POST', '/rest/support/tickets', {
+    json: {
+      subject: 'Help <img src=x onerror=alert(1)> setup',
+      category: 'product',
+      body: 'Please inspect <img src=x onerror=alert(1)> and <script>alert(1)</script> device.'
+    }
+  })
+  assert.equal(xssTicket.status, 201)
+  const xssTicketData = xssTicket.data.data as { id: number, subject: string }
+  assert.ok(!/[<>]|onerror=|alert\(1\)/i.test(xssTicketData.subject))
+  const xssThread = await alice.request('GET', `/rest/support/tickets/${xssTicketData.id}`)
+  assert.equal(xssThread.status, 200)
+  const xssMessages = (xssThread.data.data as { messages: Array<{ body: string }> }).messages
+  assert.ok(!/[<>]|onerror=|alert\(1\)/i.test(xssMessages[0].body))
+
+  const oversizedSubject = await alice.request('POST', '/rest/support/tickets', {
+    json: { subject: 'S'.repeat(10000), category: 'other', body: 'Too long subject' }
+  })
+  assert.equal(oversizedSubject.status, 400)
+  assert.equal(oversizedSubject.data.code, 'VALIDATION_ERROR')
+  const oversizedMessage = await alice.request('POST', '/rest/support/tickets', {
+    json: { subject: 'Too long message', category: 'other', body: 'M'.repeat(10000) }
+  })
+  assert.equal(oversizedMessage.status, 400)
+  assert.equal(oversizedMessage.data.code, 'VALIDATION_ERROR')
+
+  const bobTicket = await bob.request('GET', `/rest/support/tickets/${ticketId}`)
+  assert.equal(bobTicket.status, 403)
+  const bobReply = await bob.request('POST', `/rest/support/tickets/${ticketId}/messages`, { json: { body: 'Unauthorized reply' } })
+  assert.equal(bobReply.status, 403)
+
+  const forgedRole = await alice.request('POST', `/rest/support/tickets/${ticketId}/messages`, {
+    json: { body: 'I am pretending to be support.', senderRole: 'admin' }
+  })
+  assert.equal(forgedRole.status, 400)
+  const aliceReply = await alice.request('POST', `/rest/support/tickets/${ticketId}/messages`, { json: { body: 'Thanks for looking into it.' } })
+  assert.equal(aliceReply.status, 201)
+  assert.equal((aliceReply.data.data as { senderRole: string }).senderRole, 'customer')
+
+  const adminUser = await User.findOne({ where: { email: 'admin@secureshop.local' } })
+  const admin = new TestClient(baseUrl)
+  admin.cookies.set('jwt', signJwt({ id: adminUser!.id, email: adminUser!.email, role: 'admin' }).token)
+  const adminTicket = await admin.request('GET', `/rest/support/tickets/${ticketId}`)
+  assert.equal(adminTicket.status, 200)
+  const adminReply = await admin.request('POST', `/rest/support/tickets/${ticketId}/messages`, { json: { body: 'Here is the setup guide.' } })
+  assert.equal(adminReply.status, 201)
+  assert.equal((adminReply.data.data as { senderRole: string }).senderRole, 'admin')
+
+  const aliceNotifications = await alice.request('GET', '/rest/notifications')
+  assert.equal(aliceNotifications.status, 200)
+  const bobNotifications = await bob.request('GET', '/rest/notifications')
+  assert.equal(bobNotifications.status, 200)
+  const unread = (aliceNotifications.data.data as Array<{ id: number, type: string, isRead: boolean }>).find((item) => item.type === 'support' && !item.isRead)
+  assert.ok(unread)
+  assert.ok(!(bobNotifications.data.data as Array<{ id: number }>).some((item) => item.id === unread.id))
+  const bobNotificationIds = new Set((await Notification.findAll({ where: { userId: bobUser!.id }, attributes: ['id'] })).map((item) => item.id))
+  assert.ok((bobNotifications.data.data as Array<{ id: number }>).every((item) => bobNotificationIds.has(item.id)))
+  const bobCsrf = await bob.ensureCsrf()
+  const forbiddenRead = await bob.request('PATCH', `/rest/notifications/${unread.id}/read`, { headers: { 'X-CSRF-Token': bobCsrf } })
+  assert.equal(forbiddenRead.status, 403)
+  const stillUnread = await Notification.findByPk(unread.id)
+  assert.equal(stillUnread?.isRead, false)
+
+  const markedRead = await alice.request('PATCH', `/rest/notifications/${unread.id}/read`, { json: {}, headers: { 'X-CSRF-Token': await alice.ensureCsrf() } })
+  assert.equal(markedRead.status, 200)
+  const readAll = await alice.request('POST', '/rest/notifications/read-all')
+  assert.equal(readAll.status, 200)
+  assert.equal((await alice.request('GET', '/rest/notifications')).data.unreadCount, 0)
+  const aliceTickets = await alice.request('GET', '/rest/support/tickets')
+  assert.ok((aliceTickets.data.data as Array<{ id: number }>).some((ticket) => ticket.id === ticketId))
+  const bobTickets = await bob.request('GET', '/rest/support/tickets')
+  const bobTicketIds = new Set((await SupportTicket.findAll({ where: { userId: bobUser!.id }, attributes: ['id'] })).map((ticket) => ticket.id))
+  assert.ok((bobTickets.data.data as Array<{ id: number }>).every((ticket) => bobTicketIds.has(ticket.id)))
+  assert.ok(!(bobTickets.data.data as Array<{ id: number }>).some((ticket) => ticket.id === ticketId))
+  const adminNotifications = await admin.request('GET', '/rest/notifications')
+  assert.ok((adminNotifications.data.data as Array<{ title: string, message: string }>).some((item) => item.title === 'Customer replied' && item.message.includes('new reply')))
+  assert.ok(((await alice.request('GET', '/rest/notifications')).data.data as Array<{ title: string, message: string }>).some((item) => item.title === 'Support replied' && item.message.includes('new reply')))
+  const storedTicket = await SupportTicket.findByPk(ticketId)
+  assert.equal(storedTicket?.userId, aliceUser!.id)
 })

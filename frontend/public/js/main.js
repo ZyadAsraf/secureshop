@@ -12,6 +12,7 @@ import { renderAdmin } from './views/admin.js'
 import { renderWishlist } from './views/wishlist.js'
 import { renderGiftCards } from './views/giftcards.js'
 import { renderSupport } from './views/support.js'
+import { refreshNotificationBadge, renderNotificationCenter, renderNotificationDrawer } from './views/notifications.js'
 
 const state = { user: null, wishlistIds: new Set(), cartCount: 0 }
 const content = document.getElementById('route-view')
@@ -49,6 +50,7 @@ async function refreshSession () {
     const wishlist = await apiFetch('/rest/wishlist')
     state.wishlistIds = new Set((wishlist.data || []).map((item) => item.productId))
     setWishlistIds(state.wishlistIds)
+    await refreshNotificationBadge(document.getElementById('notification-count'), document.getElementById('notifications-button'))
   } catch {
     setUser(null)
   }
@@ -112,7 +114,8 @@ async function showRoute (route) {
   else if (route.name === 'cart') await renderCart(content, { user: state.user, updateCartCount })
   else if (route.name === 'checkout') await renderCheckout(content, { refreshSession })
   else if (route.name === 'login') renderAuth(content, { refreshSession })
-  else if (route.name === 'account') await renderAccount(content, { setUser })
+  else if (route.name === 'account') await renderAccount(content, { setUser, onNotificationsChange: refreshNotificationCount })
+  else if (route.name === 'account/notifications') await renderNotificationCenter(content, { onChange: refreshNotificationCount })
   else if (route.name === 'account/orders') await renderOrders(content)
   else if (route.name === 'account/returns') content.replaceChildren(h('section', { className: 'empty-state' }, h('h1', { text: 'Returns' }), h('p', { text: 'Return requests and tracking are coming in a later phase.' }), h('a', { href: '#/account/orders', text: 'View your orders' })))
   else if (route.name === 'wishlist') await renderWishlist(content, { wishlistIds: state.wishlistIds, addToCart, toggleWishlist })
@@ -128,6 +131,10 @@ async function showRoute (route) {
 
 const routeHandler = showRoute
 
+async function refreshNotificationCount () {
+  await refreshNotificationBadge(document.getElementById('notification-count'), document.getElementById('notifications-button'))
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   setRouteHandler(routeHandler, () => Boolean(state.user))
   document.getElementById('menu-toggle').addEventListener('click', () => {
@@ -135,12 +142,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     const expanded = nav.classList.toggle('open')
     document.getElementById('menu-toggle').setAttribute('aria-expanded', String(expanded))
   })
-  document.getElementById('notifications-button').addEventListener('click', () => toast('Notifications arrive in a later phase.'))
+  const notificationsButton = document.getElementById('notifications-button')
+  const notificationCount = document.getElementById('notification-count')
+  const notificationDrawer = h('div', { id: 'notification-drawer', className: 'notification-drawer hidden', role: 'dialog', ariaModal: 'true', ariaLabel: 'Notifications' })
+  const closeNotificationDrawer = () => {
+    notificationDrawer.classList.add('hidden')
+    notificationDrawer.replaceChildren()
+    notificationsButton.focus()
+  }
+  notificationDrawer.addEventListener('click', (event) => {
+    if (event.target === notificationDrawer) closeNotificationDrawer()
+  })
+  document.body.appendChild(notificationDrawer)
+  notificationsButton.addEventListener('click', async () => {
+    if (!state.user) { toast('Sign in to view notifications.', true); navigate('login'); return }
+    notificationDrawer.classList.remove('hidden')
+    await renderNotificationDrawer(notificationDrawer, { onClose: closeNotificationDrawer, onChange: refreshNotificationCount })
+    notificationDrawer.querySelector('button')?.focus()
+  })
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       const nav = document.getElementById('main-nav')
       nav.classList.remove('open')
       document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false')
+      if (!notificationDrawer.classList.contains('hidden')) closeNotificationDrawer()
     }
   })
   document.getElementById('header-search').addEventListener('submit', (event) => {
@@ -162,5 +187,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (error) { output.textContent = error.message; toast(error.message, true) }
   })
   await refreshSession()
+  if (!state.user) {
+    notificationCount.textContent = '0'
+    notificationCount.classList.add('hidden')
+  }
   initRouter()
 })

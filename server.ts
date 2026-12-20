@@ -29,6 +29,8 @@ import adminRoutes from './routes/admin'
 import addressRoutes from './routes/addresses'
 import wishlistRoutes from './routes/wishlist'
 import loyaltyRoutes from './routes/loyalty'
+import notificationsRoutes from './routes/notifications'
+import supportRoutes from './routes/support'
 
 export function createApp () {
   const app = express()
@@ -112,6 +114,8 @@ export function createApp () {
   app.use(addressRoutes)
   app.use(wishlistRoutes)
   app.use(loyaltyRoutes)
+  app.use(notificationsRoutes)
+  app.use(supportRoutes)
 
   // 7. Static Frontend SPA Assets
   const frontendDir = path.resolve(process.cwd(), 'frontend', 'public')

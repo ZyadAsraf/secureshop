@@ -373,6 +373,73 @@ ShippingAddress.init(
   }
 )
 
+export class Notification extends Model {
+  declare id: number
+  declare userId: number
+  declare title: string
+  declare message: string
+  declare type: 'order' | 'security' | 'promo' | 'support'
+  declare isRead: boolean
+  declare createdAt: Date
+}
+
+Notification.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    userId: { type: DataTypes.INTEGER, allowNull: false },
+    title: { type: DataTypes.STRING(120), allowNull: false },
+    message: { type: DataTypes.STRING(500), allowNull: false },
+    type: { type: DataTypes.ENUM('order', 'security', 'promo', 'support'), allowNull: false },
+    isRead: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }
+  },
+  { sequelize, modelName: 'Notification', tableName: 'Notifications', indexes: [{ fields: ['userId', 'isRead', 'createdAt'] }] }
+)
+
+export class SupportTicket extends Model {
+  declare id: number
+  declare ticketNumber: string
+  declare userId: number
+  declare subject: string
+  declare category: string
+  declare status: 'open' | 'pending' | 'resolved' | 'closed'
+  declare orderId: number | null
+  declare createdAt: Date
+  declare updatedAt: Date
+}
+
+SupportTicket.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    ticketNumber: { type: DataTypes.STRING(32), allowNull: false, unique: true },
+    userId: { type: DataTypes.INTEGER, allowNull: false },
+    subject: { type: DataTypes.STRING(160), allowNull: false },
+    category: { type: DataTypes.STRING(40), allowNull: false },
+    status: { type: DataTypes.ENUM('open', 'pending', 'resolved', 'closed'), allowNull: false, defaultValue: 'open' },
+    orderId: { type: DataTypes.INTEGER, allowNull: true }
+  },
+  { sequelize, modelName: 'SupportTicket', tableName: 'SupportTickets', indexes: [{ fields: ['userId', 'status'] }] }
+)
+
+export class SupportMessage extends Model {
+  declare id: number
+  declare ticketId: number
+  declare senderUserId: number
+  declare senderRole: 'customer' | 'admin'
+  declare body: string
+  declare createdAt: Date
+}
+
+SupportMessage.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    ticketId: { type: DataTypes.INTEGER, allowNull: false },
+    senderUserId: { type: DataTypes.INTEGER, allowNull: false },
+    senderRole: { type: DataTypes.ENUM('customer', 'admin'), allowNull: false },
+    body: { type: DataTypes.TEXT, allowNull: false }
+  },
+  { sequelize, modelName: 'SupportMessage', tableName: 'SupportMessages', indexes: [{ fields: ['ticketId', 'createdAt'] }] }
+)
+
 // Associations
 User.hasOne(Wallet, { foreignKey: 'userId' })
 Wallet.belongsTo(User, { foreignKey: 'userId' })
@@ -403,6 +470,14 @@ Product.hasMany(WishlistItem, { foreignKey: 'productId', as: 'wishlistedBy' })
 
 User.hasMany(ShippingAddress, { foreignKey: 'userId', as: 'addresses' })
 ShippingAddress.belongsTo(User, { foreignKey: 'userId' })
+
+User.hasMany(Notification, { foreignKey: 'userId', as: 'notifications' })
+Notification.belongsTo(User, { foreignKey: 'userId' })
+User.hasMany(SupportTicket, { foreignKey: 'userId', as: 'supportTickets' })
+SupportTicket.belongsTo(User, { foreignKey: 'userId', as: 'customer' })
+SupportTicket.hasMany(SupportMessage, { foreignKey: 'ticketId', as: 'messages' })
+SupportMessage.belongsTo(SupportTicket, { foreignKey: 'ticketId' })
+SupportMessage.belongsTo(User, { foreignKey: 'senderUserId', as: 'sender' })
 
 let initialized = false
 

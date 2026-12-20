@@ -14,6 +14,7 @@ import {
   sequelize
 } from '../models'
 import { sanitizePlainText } from '../lib/security'
+import { createNotification } from '../lib/notifications'
 import { requireAuth } from '../middleware/auth'
 import { validateBody } from '../middleware/validate'
 
@@ -179,6 +180,7 @@ router.post('/rest/checkout', requireAuth, validateBody(checkoutSchema), async (
           },
           { transaction: t }
         )
+        await createNotification(userId, 'Order placed', `Order ${order.orderNumber} has been confirmed.`, 'order', t)
 
         for (const line of verifiedLines) {
           await OrderItem.create(

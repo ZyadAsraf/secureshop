@@ -6,6 +6,9 @@ import {
   Order,
   OrderItem,
   ShippingAddress,
+  Notification,
+  SupportMessage,
+  SupportTicket,
   WishlistItem,
   Product,
   Quantity,
@@ -357,6 +360,34 @@ export async function seedDatabase (force = false): Promise<void> {
     { userId: customer.id, productId: products[0].id },
     { userId: customer.id, productId: products[2].id },
     { userId: bob.id, productId: products[1].id }
+  ])
+
+  const sampleTicket = await SupportTicket.create({
+    ticketNumber: 'CB-DEMO-1001',
+    userId: customer.id,
+    subject: 'Help setting up my security key',
+    category: 'product',
+    status: 'pending',
+    orderId: aliceOrder.id
+  })
+  await SupportMessage.create({
+    ticketId: sampleTicket.id,
+    senderUserId: customer.id,
+    senderRole: 'customer',
+    body: 'Could you share the setup guide for my new security key?'
+  })
+  await SupportMessage.create({
+    ticketId: sampleTicket.id,
+    senderUserId: admin.id,
+    senderRole: 'admin',
+    body: 'Absolutely. The quick-start guide is included with your order details.'
+  })
+
+  await Notification.bulkCreate([
+    { userId: customer.id, title: 'Order placed', message: `Order ${aliceOrder.orderNumber} has been confirmed.`, type: 'order', isRead: false },
+    { userId: customer.id, title: 'Support replied', message: `There is a reply on ${sampleTicket.ticketNumber}.`, type: 'support', isRead: false },
+    { userId: bob.id, title: 'Account security', message: 'Your account is protected with a verified email address.', type: 'security', isRead: false },
+    { userId: customer.id, title: 'CircuitBay updates', message: 'Your notification center is ready.', type: 'promo', isRead: true }
   ])
 
   console.log('SecureShop database seeded successfully.')
