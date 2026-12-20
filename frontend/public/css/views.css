@@ -107,6 +107,17 @@
 .invoice-totals { width: min(360px, 100%); margin-left: auto; }
 .invoice-totals p { display: flex; justify-content: space-between; gap: 1rem; }
 .invoice-grand-total { padding-top: .75rem; border-top: 2px solid #111315; font-size: 1.15rem; }
+.gift-card-denominations { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-block: 0 1rem; }
+.gift-card-denomination { align-content: start; }
+.gift-card-denomination h2 { margin: 0; font-size: 2rem; }
+.gift-card-redeem-form { display: flex; align-items: end; gap: .75rem; }
+.gift-card-redeem-form label { flex: 1; }
+.gift-card-table-wrap { max-width: 100%; overflow-x: auto; border: 2px solid var(--color-border); background: var(--color-surface); }
+.gift-card-table { width: 100%; border-collapse: collapse; }
+.gift-card-table th, .gift-card-table td { padding: .8rem; border-bottom: 1px solid var(--color-muted); text-align: left; vertical-align: middle; }
+.gift-card-table th { background: var(--color-surface-raised); font-size: .8rem; text-transform: uppercase; }
+.gift-card-table code { overflow-wrap: anywhere; font-weight: 850; }
+.gift-card-copy { margin-top: .45rem; }
 @media print {
 	body.printing-invoice * { visibility: hidden !important; }
 	body.printing-invoice .invoice-print-view, body.printing-invoice .invoice-print-view * { visibility: visible !important; }
@@ -125,6 +136,8 @@
 	.order-timeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.invoice-heading, .invoice-meta { flex-direction: column; }
 	.return-item-row { align-items: flex-start; }
+	.gift-card-denominations { grid-template-columns: 1fr; }
+	.gift-card-redeem-form { align-items: stretch; flex-direction: column; }
 }
 @media (max-width: 1000px) { .product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .catalogue-toolbar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 720px) { .hero { grid-template-columns: 1fr; } .hero-art { min-height: 180px; } .collection-row { grid-template-columns: 1fr; } .trust-row { grid-template-columns: repeat(2, 1fr); } .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cart-layout, .account-layout { grid-template-columns: 1fr; } .product-detail { grid-template-columns: 1fr; } }

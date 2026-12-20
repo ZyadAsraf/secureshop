@@ -6,7 +6,8 @@ process.env.CSRF_SECRET = 'test_csrf_secret_key_with_at_least_32_characters_0003
 process.env.CORS_ORIGIN = 'http://localhost:3000'
 process.env.DEV_MAIL_MODE = 'console'
 process.env.AUTH_RATE_LIMIT_MAX = '5'
-process.env.ACTION_RATE_LIMIT_MAX = '100'
+process.env.ACTION_RATE_LIMIT_MAX = '1000'
+process.env.GIFT_CARD_REDEEM_RATE_LIMIT_MAX = '100'
 
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
@@ -15,7 +16,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { createApp } from '../server'
 import { seedDatabase } from '../scripts/seed'
-import { BasketItem, Coupon, Notification, Order, OrderItem, SupportTicket, User, Wallet, sequelize } from '../models'
+import { Basket, BasketItem, Coupon, GiftCard, Notification, Order, OrderItem, SupportTicket, User, Wallet, sequelize } from '../models'
 import { signJwt } from '../lib/security'
 
 class TestClient {
@@ -934,4 +935,191 @@ test('Step 4: Invoice and returns access, validation, and no-settlement contract
     settlementMethod: 'store_credit'
   })
   assert.equal(excessiveQuantity.status, 400)
+})
+
+test('Step 5: Gift card purchase, redemption atomicity, generic errors, and ownership', async () => {
+  const aliceUser = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  const bobUser = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  const adminUser = await User.findOne({ where: { email: 'admin@secureshop.local' } })
+  assert.ok(aliceUser && bobUser && adminUser)
+  const aliceWallet = await Wallet.findOne({ where: { userId: aliceUser.id } })
+  const bobWallet = await Wallet.findOne({ where: { userId: bobUser.id } })
+  const aliceBasket = await Basket.findOne({ where: { userId: aliceUser.id } })
+  const coupon = await Coupon.findOne({ where: { code: 'WELCOME10' } })
+  assert.ok(aliceWallet && bobWallet && aliceBasket && coupon)
+
+  const originalAliceBalance = aliceWallet.balance
+  const originalBobBalance = bobWallet.balance
+  const originalCouponId = aliceBasket.couponId
+  const originalCouponUses = coupon.usedCount
+  await GiftCard.destroy({ where: {} })
+  await aliceWallet.update({ balance: 0 })
+  await bobWallet.update({ balance: 100 })
+
+  const alice = new TestClient(baseUrl)
+  alice.cookies.set('jwt', signJwt({ id: aliceUser.id, email: aliceUser.email, role: 'customer' }).token)
+  const bob = new TestClient(baseUrl)
+  bob.cookies.set('jwt', signJwt({ id: bobUser.id, email: bobUser.email, role: 'customer' }).token)
+  const admin = new TestClient(baseUrl)
+  admin.cookies.set('jwt', signJwt({ id: adminUser.id, email: adminUser.email, role: 'admin' }).token)
+
+  // Every mutation below uses requestWithCsrf, including failures and concurrent attempts.
+  await Wallet.destroy({ where: { userId: bobUser.id } })
+  const purchaseWithoutWallet = await requestWithCsrf(bob, 'POST', '/rest/gift-cards/purchase', { denomination: 25 })
+  assert.equal(purchaseWithoutWallet.status, 404)
+  assert.equal(purchaseWithoutWallet.data.code, 'WALLET_NOT_FOUND')
+  await Wallet.create({ userId: bobUser.id, balance: 100 })
+
+  const insufficientCount = await GiftCard.count()
+  const insufficient = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/purchase', { denomination: 25 })
+  assert.equal(insufficient.status, 409)
+  assert.equal(await GiftCard.count(), insufficientCount)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance, 0)
+
+  const invalidDenomination = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/purchase', { denomination: 75 })
+  assert.equal(invalidDenomination.status, 400)
+  assert.equal(await GiftCard.count(), insufficientCount)
+
+  await aliceWallet.update({ balance: 50 })
+  const beforeConcurrentPurchaseCount = await GiftCard.count()
+  const concurrentPurchases = await Promise.all([
+    requestWithCsrf(alice, 'POST', '/rest/gift-cards/purchase', { denomination: 50 }),
+    requestWithCsrf(alice, 'POST', '/rest/gift-cards/purchase', { denomination: 50 })
+  ])
+  assert.equal(concurrentPurchases.filter((result) => result.status === 201).length, 1)
+  assert.equal(concurrentPurchases.filter((result) => result.status === 409).length, 1)
+  assert.equal(await GiftCard.count(), beforeConcurrentPurchaseCount + 1)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance, 0, 'Concurrent purchase deducts the available balance exactly once')
+
+  const clientCoupon = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/purchase', { denomination: 25, couponCode: 'WELCOME10' })
+  assert.equal(clientCoupon.status, 400, 'Strict schema rejects client-supplied coupon discounts')
+  assert.equal(await GiftCard.count(), insufficientCount + 1, 'Rejected coupon purchase creates no additional card')
+
+  await aliceBasket.update({ couponId: coupon.id })
+  await aliceWallet.update({ balance: 300 })
+  const purchase = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/purchase', { denomination: 25 })
+  assert.equal(purchase.status, 201)
+  const purchasedCard = purchase.data.data as { id: number, code: string, amount: number, status: string }
+  assert.match(purchasedCard.code, /^GC-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/)
+  assert.equal(purchasedCard.amount, 25)
+  assert.equal(purchasedCard.status, 'active')
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance, 275)
+  assert.equal((await Coupon.findByPk(coupon.id))!.usedCount, originalCouponUses, 'Basket coupon is ignored by gift-card purchase')
+  assert.equal((await Basket.findByPk(aliceBasket.id))!.couponId, coupon.id)
+
+  // Self-redemption is allowed: the purchased value is simply returned to the buyer's wallet once.
+  const redeemOwn = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: `  ${purchasedCard.code.toLowerCase()}  ` })
+  assert.equal(redeemOwn.status, 200, 'Redeem normalizes case and surrounding whitespace')
+  assert.equal((redeemOwn.data.data as { amount: number }).amount, 25)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance, 300)
+
+  const genericError = 'Gift card code is invalid or unavailable'
+  const beforeDoubleRedeemBalance = (await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance
+  const doubleRedeem = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: purchasedCard.code })
+  assert.equal(doubleRedeem.status, 400)
+  assert.equal(doubleRedeem.data.error, genericError)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance, beforeDoubleRedeemBalance)
+
+  const crossUserRedeem = await requestWithCsrf(bob, 'POST', '/rest/gift-cards/redeem', { code: purchasedCard.code })
+  assert.equal(crossUserRedeem.status, 400)
+  assert.equal(crossUserRedeem.data.error, genericError)
+  assert.equal((await Wallet.findOne({ where: { userId: bobUser.id } }))!.balance, 100)
+
+  const alicePurchasedForBob = await GiftCard.create({
+    code: 'GC-VVVV-VVVV-VVVV', amount: 25, purchasedByUserId: aliceUser.id,
+    status: 'active', expiresAt: new Date(Date.now() + 60_000)
+  })
+  const bobRedeem = await requestWithCsrf(bob, 'POST', '/rest/gift-cards/redeem', { code: alicePurchasedForBob.code })
+  assert.equal(bobRedeem.status, 200)
+  assert.equal((await Wallet.findOne({ where: { userId: bobUser.id } }))!.balance, 125)
+
+  const rollbackCard = await GiftCard.create({
+    code: 'GC-UUUU-UUUU-UUUU', amount: 25, purchasedByUserId: aliceUser.id,
+    status: 'active', expiresAt: new Date(Date.now() + 60_000)
+  })
+  await Wallet.destroy({ where: { userId: bobUser.id } })
+  const failedWalletCredit = await requestWithCsrf(bob, 'POST', '/rest/gift-cards/redeem', { code: rollbackCard.code })
+  assert.equal(failedWalletCredit.status, 404, 'A missing wallet must return a distinct error and abort redemption')
+  assert.equal(failedWalletCredit.data.code, 'WALLET_NOT_FOUND')
+  const cardAfterRollback = await GiftCard.findByPk(rollbackCard.id)
+  assert.equal(cardAfterRollback?.status, 'active')
+  assert.equal(cardAfterRollback?.redeemedByUserId, null)
+  await Wallet.create({ userId: bobUser.id, balance: 125 })
+
+  const concurrentCard = await GiftCard.create({
+    code: 'GC-ZZZZ-ZZZZ-ZZZZ', amount: 50, purchasedByUserId: aliceUser.id,
+    status: 'active', expiresAt: new Date(Date.now() + 60_000)
+  })
+  const beforeConcurrentBalance = (await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance
+  const concurrentResults = await Promise.all([
+    requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: concurrentCard.code }),
+    requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: concurrentCard.code })
+  ])
+  assert.equal(concurrentResults.filter((result) => result.status === 200).length, 1, JSON.stringify(concurrentResults.map(({ status, data }) => ({ status, data }))))
+  assert.equal(concurrentResults.filter((result) => result.status !== 200).length, 1)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance, beforeConcurrentBalance + 50)
+
+  const expiredCard = await GiftCard.create({
+    code: 'GC-YYYY-YYYY-YYYY', amount: 25, purchasedByUserId: aliceUser.id,
+    status: 'active', expiresAt: new Date(Date.now() - 60_000)
+  })
+  const voidCard = await GiftCard.create({
+    code: 'GC-XXXX-XXXX-XXXX', amount: 25, purchasedByUserId: aliceUser.id,
+    status: 'void', expiresAt: new Date(Date.now() + 60_000)
+  })
+  const unknownCode = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: 'GC-AAAA-AAAA-AAAA' })
+  const expiredCode = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: expiredCard.code })
+  const voidCode = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: voidCard.code })
+  const redeemedCode = await requestWithCsrf(alice, 'POST', '/rest/gift-cards/redeem', { code: purchasedCard.code })
+  for (const result of [unknownCode, expiredCode, voidCode, redeemedCode]) {
+    assert.equal(result.status, 400)
+    assert.equal(result.data.error, genericError)
+    assert.equal(result.data.code, 'INVALID_GIFT_CARD')
+  }
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser.id } }))!.balance, beforeConcurrentBalance + 50)
+
+  const bobPurchase = await requestWithCsrf(bob, 'POST', '/rest/gift-cards/purchase', { denomination: 25 })
+  assert.equal(bobPurchase.status, 201)
+  const bobCard = bobPurchase.data.data as { code: string }
+  const aliceCards = (await alice.request('GET', '/rest/gift-cards')).data.data as Array<Record<string, unknown> & { code: string, status: string }>
+  const bobCards = (await bob.request('GET', '/rest/gift-cards')).data.data as Array<Record<string, unknown> & { code: string, status: string }>
+  assert.ok(aliceCards.some((card) => card.code === purchasedCard.code))
+  assert.ok(aliceCards.some((card) => card.code === concurrentCard.code))
+  assert.ok(aliceCards.some((card) => card.code === alicePurchasedForBob.code && card.status === 'redeemed'), 'The purchaser sees the redeemed status')
+  assert.ok(!aliceCards.some((card) => card.code === bobCard.code), 'Alice must not see Bob\'s purchased code')
+  assert.ok(bobCards.some((card) => card.code === bobCard.code), 'Bob sees cards he purchased')
+  assert.ok(bobCards.some((card) => card.code === alicePurchasedForBob.code && card.status === 'redeemed'), 'The redeemer sees the same redeemed card')
+  assert.ok(!bobCards.some((card) => card.code === concurrentCard.code), 'Bob does not see Alice\'s other cards')
+  const publicCardFields = ['id', 'code', 'amount', 'status', 'purchasedAt', 'redeemedAt', 'expiresAt'].sort()
+  for (const card of [...aliceCards, ...bobCards]) {
+    assert.deepEqual(Object.keys(card).sort(), publicCardFields, 'Gift-card DTOs expose only the documented card fields')
+  }
+
+  const adminSecret = 'GC-NNNN-NNNN-NNNN'
+  const adminVoidSecret = 'GC-MMMM-MMMM-MMMM'
+  const adminBalanceBeforePurchase = (await Wallet.findOne({ where: { userId: adminUser.id } }))!.balance
+  const adminPurchase = await requestWithCsrf(admin, 'POST', '/rest/gift-cards/purchase', { denomination: 25 })
+  assert.equal(adminPurchase.status, 201)
+  const adminPurchasedCard = adminPurchase.data.data as { code: string, amount: number, status: string }
+  assert.match(adminPurchasedCard.code, /^GC-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/)
+  assert.equal(adminPurchasedCard.amount, 25)
+  assert.equal(adminPurchasedCard.status, 'active')
+  const adminRedeem = await requestWithCsrf(admin, 'POST', '/rest/gift-cards/redeem', { code: adminPurchasedCard.code })
+  assert.equal(adminRedeem.status, 200, 'Admin can redeem the full code returned by purchase')
+  assert.equal((await Wallet.findOne({ where: { userId: adminUser.id } }))!.balance, adminBalanceBeforePurchase)
+
+  await GiftCard.create({ code: adminSecret, amount: 100, purchasedByUserId: adminUser.id, status: 'active', expiresAt: new Date(Date.now() + 60_000) })
+  await GiftCard.create({ code: adminVoidSecret, amount: 100, purchasedByUserId: adminUser.id, status: 'void', expiresAt: new Date(Date.now() + 60_000) })
+  const adminCards = (await admin.request('GET', '/rest/gift-cards')).data.data as Array<Record<string, unknown> & { code: string, status: string }>
+  assert.ok(adminCards.some((card) => card.code === adminPurchasedCard.code && card.status === 'redeemed'))
+  assert.ok(adminCards.some((card) => card.code === adminSecret && card.status === 'active'), 'Admin sees full code for own active card')
+  assert.ok(adminCards.some((card) => card.code === adminVoidSecret && card.status === 'void'), 'Admin sees full code for own void card')
+  for (const card of adminCards) {
+    assert.deepEqual(Object.keys(card).sort(), publicCardFields, 'Admin owner response uses the same explicit DTO allowlist')
+  }
+
+  await GiftCard.destroy({ where: {} })
+  await aliceWallet.update({ balance: originalAliceBalance })
+  await Wallet.update({ balance: originalBobBalance }, { where: { userId: bobUser.id } })
+  await aliceBasket.update({ couponId: originalCouponId })
 })

@@ -231,6 +231,42 @@ Wallet.init(
   { sequelize, modelName: 'Wallet', tableName: 'Wallets' }
 )
 
+export class GiftCard extends Model {
+  declare id: number
+  declare code: string
+  declare amount: number
+  declare purchasedByUserId: number
+  declare redeemedByUserId: number | null
+  declare status: 'active' | 'redeemed' | 'void'
+  declare purchasedAt: Date
+  declare redeemedAt: Date | null
+  declare expiresAt: Date
+}
+
+GiftCard.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    code: { type: DataTypes.STRING(18), allowNull: false, unique: true },
+    amount: { type: DataTypes.INTEGER, allowNull: false, validate: { isIn: [[25, 50, 100]] } },
+    purchasedByUserId: { type: DataTypes.INTEGER, allowNull: false },
+    redeemedByUserId: { type: DataTypes.INTEGER, allowNull: true },
+    status: { type: DataTypes.ENUM('active', 'redeemed', 'void'), allowNull: false, defaultValue: 'active' },
+    purchasedAt: { type: DataTypes.DATE, allowNull: false, defaultValue: DataTypes.NOW },
+    redeemedAt: { type: DataTypes.DATE, allowNull: true },
+    expiresAt: { type: DataTypes.DATE, allowNull: false }
+  },
+  {
+    sequelize,
+    modelName: 'GiftCard',
+    tableName: 'GiftCards',
+    indexes: [
+      { unique: true, fields: ['code'] },
+      { fields: ['purchasedByUserId', 'purchasedAt'] },
+      { fields: ['redeemedByUserId', 'redeemedAt'] }
+    ]
+  }
+)
+
 export class NewsletterSubscription extends Model {
   declare id: number
   declare email: string

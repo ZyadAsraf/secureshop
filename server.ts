@@ -33,6 +33,7 @@ import notificationsRoutes from './routes/notifications'
 import supportRoutes from './routes/support'
 import invoiceRoutes from './routes/invoices'
 import returnRoutes from './routes/returns'
+import giftCardRoutes from './routes/giftCards'
 
 export function createApp () {
   const app = express()
@@ -120,6 +121,7 @@ export function createApp () {
   app.use(supportRoutes)
   app.use(invoiceRoutes)
   app.use(returnRoutes)
+  app.use(giftCardRoutes)
 
   // 7. Static Frontend SPA Assets
   const frontendDir = path.resolve(process.cwd(), 'frontend', 'public')
