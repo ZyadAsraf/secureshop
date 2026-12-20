@@ -89,9 +89,9 @@ router.get('/rest/support/tickets/:id', requireAuth, validateParams(ticketIdSche
 router.post('/rest/support/tickets', requireAuth, sensitiveActionLimiter, validateBody(ticketBodySchema), async (req, res, next) => {
   try {
     const body = req.body as z.infer<typeof ticketBodySchema>
-    const subject = sanitizePlainText(body.subject)
+    const subject = sanitizePlainText(body.subject) || 'Support request'
     const message = sanitizePlainText(body.body)
-    if (subject.length < 3 || !message) {
+    if (!message) {
       res.status(400).json({ error: 'Ticket subject and message are required', code: 'VALIDATION_ERROR' })
       return
     }

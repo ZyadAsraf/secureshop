@@ -118,6 +118,28 @@
 .gift-card-table th { background: var(--color-surface-raised); font-size: .8rem; text-transform: uppercase; }
 .gift-card-table code { overflow-wrap: anywhere; font-weight: 850; }
 .gift-card-copy { margin-top: .45rem; }
+.admin-dashboard { min-width: 0; }
+.admin-tabs { display: flex; gap: .5rem; overflow-x: auto; padding: .35rem .2rem .8rem; border-bottom: 2px solid var(--color-border); }
+.admin-tab { flex: 0 0 auto; }
+.admin-tab.active { border-color: var(--color-accent); background: var(--color-accent); color: #111315; }
+.admin-tab-content { display: grid; gap: 1rem; min-width: 0; }
+.admin-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: .8rem; }
+.admin-kpi { display: grid; gap: .55rem; min-height: 115px; align-content: space-between; }
+.admin-kpi strong { font-size: clamp(1.45rem, 3vw, 2rem); overflow-wrap: anywhere; }
+.admin-toolbar { display: flex; justify-content: flex-end; }
+.admin-inline-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; }
+.admin-inline-form h2 { grid-column: 1 / -1; }
+.admin-table-wrap { max-width: 100%; overflow-x: auto; border: 2px solid var(--color-border); background: var(--color-surface); }
+.admin-table-search { width: min(360px, 100%); }
+.admin-table { width: 100%; border-collapse: collapse; }
+.admin-table th, .admin-table td { min-width: 90px; padding: .7rem; border-bottom: 1px solid var(--color-muted); text-align: left; vertical-align: middle; }
+.admin-table th { background: var(--color-surface-raised); font-size: .78rem; text-transform: uppercase; }
+.admin-table td { overflow-wrap: anywhere; }
+.admin-table .inline-actions { flex-wrap: wrap; }
+.admin-product-form { min-width: min(440px, 75vw); }
+.admin-status-pill { display: inline-flex; width: fit-content; margin: .15rem .35rem .15rem 0; padding: .2rem .55rem; border: 1px solid var(--color-border); background: var(--color-surface-raised); font-size: .75rem; font-weight: 900; text-transform: uppercase; }
+.admin-status-pill.is-active { border-color: var(--color-accent-text); color: var(--color-accent-text); }
+.admin-status-pill.is-inactive { border-color: var(--color-danger); color: var(--color-danger); }
 @media print {
 	body.printing-invoice * { visibility: hidden !important; }
 	body.printing-invoice .invoice-print-view, body.printing-invoice .invoice-print-view * { visibility: visible !important; }

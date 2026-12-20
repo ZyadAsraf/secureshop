@@ -16,7 +16,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { createApp } from '../server'
 import { seedDatabase } from '../scripts/seed'
-import { Basket, BasketItem, Coupon, GiftCard, Notification, Order, OrderItem, SupportTicket, User, Wallet, sequelize } from '../models'
+import { AuditLog, Basket, BasketItem, Coupon, GiftCard, Notification, Order, OrderItem, Product, Quantity, SupportMessage, SupportTicket, User, Wallet, sequelize } from '../models'
 import { signJwt } from '../lib/security'
 
 class TestClient {
@@ -1122,4 +1122,279 @@ test('Step 5: Gift card purchase, redemption atomicity, generic errors, and owne
   await aliceWallet.update({ balance: originalAliceBalance })
   await Wallet.update({ balance: originalBobBalance }, { where: { userId: bobUser.id } })
   await aliceBasket.update({ couponId: originalCouponId })
+})
+
+test('Step 6: Admin access, atomic audits, safe support and gift-card responses, and KPI accuracy', async () => {
+  await seedDatabase(true)
+  const adminUser = await User.findOne({ where: { email: 'admin@secureshop.local' } })
+  const aliceUser = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  const bobUser = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  assert.ok(adminUser && aliceUser && bobUser)
+  const admin = new TestClient(baseUrl)
+  admin.cookies.set('jwt', signJwt({ id: adminUser.id, email: adminUser.email, role: 'admin' }).token)
+  const alice = new TestClient(baseUrl)
+  alice.cookies.set('jwt', signJwt({ id: aliceUser.id, email: aliceUser.email, role: 'customer' }).token)
+  const bob = new TestClient(baseUrl)
+  bob.cookies.set('jwt', signJwt({ id: bobUser.id, email: bobUser.email, role: 'customer' }).token)
+  const anonymous = new TestClient(baseUrl)
+  const order = await Order.findOne({ where: { userId: aliceUser.id } })
+  assert.ok(order)
+  const [seedUsers, seedProducts, seedOrders, seedOpenTickets, seedActiveCoupons] = await Promise.all([
+    User.count(), Product.count({ where: { isDeleted: false } }), Order.findAll(),
+    SupportTicket.count({ where: { status: ['open', 'pending'] } }), Coupon.count({ where: { isActive: true } })
+  ])
+  const seededGrossRevenue = Number(seedOrders.filter((entry) => ['Confirmed', 'Processing', 'Shipped', 'Delivered'].includes(entry.status)).reduce((sum, entry) => sum + Number(entry.totalPaid), 0).toFixed(2))
+  const seededKpis = (await admin.request('GET', '/api/admin/overview')).data.data as Record<string, number>
+  assert.equal(seededKpis.users, seedUsers)
+  assert.equal(seededKpis.activeProducts, seedProducts)
+  assert.equal(seededKpis.orders, seedOrders.length)
+  assert.equal(seededKpis.grossRevenue, seededGrossRevenue)
+  assert.equal(seededKpis.openTickets, seedOpenTickets)
+  assert.equal(seededKpis.activeCoupons, seedActiveCoupons)
+
+  // Every Step 6 URL + method is tested independently for anonymous and regular-user access.
+  const protectedReads: Array<[string, string]> = [
+    ['GET', '/api/admin/overview'],
+    ['GET', '/api/admin/orders'],
+    ['GET', '/api/admin/support/tickets'],
+    ['GET', '/api/admin/gift-cards'],
+    ['GET', '/api/admin/audit-logs']
+  ]
+  const protectedWrites: Array<[string, string, unknown]> = [
+    ['PATCH', `/api/admin/orders/${order.id}`, { status: order.status }],
+    ['PATCH', `/api/admin/support/tickets/1`, { status: 'open' }]
+  ]
+  for (const [method, url] of protectedReads) {
+    assert.equal((await anonymous.request(method, url)).status, 401, `Anonymous ${method} ${url}`)
+    assert.equal((await alice.request(method, url)).status, 403, `Alice ${method} ${url}`)
+    assert.equal((await bob.request(method, url)).status, 403, `Bob ${method} ${url}`)
+  }
+  for (const [method, url, body] of protectedWrites) {
+    assert.equal((await requestWithCsrf(anonymous, method, url, body)).status, 401, `Anonymous ${method} ${url}`)
+    assert.equal((await requestWithCsrf(alice, method, url, body)).status, 403, `Alice ${method} ${url}`)
+    assert.equal((await requestWithCsrf(bob, method, url, body)).status, 403, `Bob ${method} ${url}`)
+  }
+  for (const [method, url] of protectedReads) assert.equal((await admin.request(method, url)).status, 200)
+
+  // Order status schema rejects invalid values, extra fields, missing rows, and malformed IDs.
+  const originalOrderStatus = order.status
+  for (const status of ['Refunded', 'cancelled', '', null]) {
+    assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/orders/${order.id}`, { status })).status, 400)
+  }
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/orders/${order.id}`, { status: 'Processing', totalPaid: 0, userId: 2 })).status, 400)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', '/api/admin/orders/99999999', { status: 'Processing' })).status, 404)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', '/api/admin/orders/not-a-number', { status: 'Processing' })).status, 400)
+
+  const auditCountBeforeOrderChange = await AuditLog.count({ where: { targetType: 'Order', targetId: order.id } })
+  const statusChange = await requestWithCsrf(admin, 'PATCH', `/api/admin/orders/${order.id}`, { status: 'Processing' })
+  assert.equal(statusChange.status, 200)
+  assert.equal((await Order.findByPk(order.id))?.status, 'Processing')
+  assert.equal(await AuditLog.count({ where: { targetType: 'Order', targetId: order.id } }), auditCountBeforeOrderChange + 1, 'A successful status change writes exactly one audit row')
+
+  // Force the audit insert to fail and prove the status update rolls back with it.
+  const auditCountBeforeRollback = await AuditLog.count({ where: { targetType: 'Order', targetId: order.id } })
+  await sequelize.query('CREATE TRIGGER fail_admin_audit BEFORE INSERT ON AuditLogs BEGIN SELECT RAISE(FAIL, \'forced audit failure\'); END;')
+  try {
+    const failedAuditWrite = await requestWithCsrf(admin, 'PATCH', `/api/admin/orders/${order.id}`, { status: 'Shipped' })
+    assert.equal(failedAuditWrite.status, 500)
+  } finally {
+    await sequelize.query('DROP TRIGGER IF EXISTS fail_admin_audit')
+  }
+  assert.equal((await Order.findByPk(order.id))?.status, 'Processing', 'Order update must roll back if its audit insert fails')
+  assert.equal(await AuditLog.count({ where: { targetType: 'Order', targetId: order.id } }), auditCountBeforeRollback)
+
+  // Cancellation changes only the order status + updatedAt and writes its audit row; it does not refund or adjust wallet balances.
+  const walletBalancesBeforeCancel = (await Wallet.findAll({ attributes: ['userId', 'balance'], order: [['userId', 'ASC']] })).map((wallet) => [wallet.userId, wallet.balance])
+  const orderSnapshotBeforeCancel = await Order.findByPk(order.id)
+  assert.ok(orderSnapshotBeforeCancel)
+  const rowCountsBeforeCancel = await databaseTableCounts()
+  const grossBeforeCancel = Number(((await admin.request('GET', '/api/admin/overview')).data.data as { grossRevenue: number }).grossRevenue)
+  const orderDataBeforeCancel = orderSnapshotBeforeCancel.toJSON() as Record<string, unknown>
+  delete orderDataBeforeCancel.status
+  delete orderDataBeforeCancel.updatedAt
+  const cancel = await requestWithCsrf(admin, 'PATCH', `/api/admin/orders/${order.id}`, { status: 'Cancelled' })
+  assert.equal(cancel.status, 200)
+  const orderAfterCancel = await Order.findByPk(order.id)
+  assert.equal(orderAfterCancel?.status, 'Cancelled')
+  const orderDataAfterCancel = orderAfterCancel!.toJSON() as Record<string, unknown>
+  delete orderDataAfterCancel.status
+  delete orderDataAfterCancel.updatedAt
+  assert.deepEqual(orderDataAfterCancel, orderDataBeforeCancel, 'Cancellation must not change any other order fields')
+  assert.deepEqual((await Wallet.findAll({ attributes: ['userId', 'balance'], order: [['userId', 'ASC']] })).map((wallet) => [wallet.userId, wallet.balance]), walletBalancesBeforeCancel)
+  const rowCountsAfterCancel = await databaseTableCounts()
+  for (const [tableName, countBefore] of rowCountsBeforeCancel) {
+    const expectedCount = tableName === 'AuditLogs' ? countBefore + 1 : countBefore
+    assert.equal(rowCountsAfterCancel.get(tableName), expectedCount, `Cancellation must not add/remove rows in ${tableName}`)
+  }
+  const grossAfterCancel = Number(((await admin.request('GET', '/api/admin/overview')).data.data as { grossRevenue: number }).grossRevenue)
+  assert.equal(grossAfterCancel, Number((grossBeforeCancel - orderSnapshotBeforeCancel.totalPaid).toFixed(2)), 'Cancelled order value is excluded from gross revenue')
+  await requestWithCsrf(admin, 'PATCH', `/api/admin/orders/${order.id}`, { status: originalOrderStatus })
+
+  // Support ticket status is strict and audited; customer-authored XSS is sanitized before storage and admin response.
+  const ticketCreate = await requestWithCsrf(alice, 'POST', '/rest/support/tickets', {
+    subject: '<img src=x onerror=alert(1)>', category: 'other', body: 'Initial question from Alice.'
+  })
+  assert.equal(ticketCreate.status, 201, JSON.stringify(ticketCreate.data))
+  const ticketId = (ticketCreate.data.data as { id: number }).id
+  const xssReply = await requestWithCsrf(alice, 'POST', `/rest/support/tickets/${ticketId}/messages`, { body: 'Please inspect <script>alert(1)</script>' })
+  assert.equal(xssReply.status, 201, JSON.stringify(xssReply.data))
+  const adminTickets = (await admin.request('GET', '/api/admin/support/tickets')).data.data as Array<{ id: number, subject: string, messages: Array<{ body: string }> }>
+  const safeTicket = adminTickets.find((ticket) => ticket.id === ticketId)
+  assert.ok(safeTicket)
+  assert.equal(safeTicket.subject, 'Support request')
+  assert.ok(safeTicket.messages.some((message) => message.body === 'Please inspect'))
+  assert.ok(!JSON.stringify(safeTicket).match(/[<>]|onerror=|<script/i), 'Admin ticket response must contain no markup or executable attributes')
+
+  const missingTicketId = 99999999
+  const missingTicketAuditCount = await AuditLog.count({ where: { targetType: 'SupportTicket', targetId: missingTicketId } })
+  const missingTicketUpdate = await requestWithCsrf(admin, 'PATCH', `/api/admin/support/tickets/${missingTicketId}`, { status: 'resolved' })
+  assert.equal(missingTicketUpdate.status, 404)
+  assert.equal(await AuditLog.count({ where: { targetType: 'SupportTicket', targetId: missingTicketId } }), missingTicketAuditCount)
+
+  const ticketAuditCount = await AuditLog.count({ where: { targetType: 'SupportTicket', targetId: ticketId } })
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/support/tickets/${ticketId}`, { status: 'resolved' })).status, 200)
+  assert.equal(await AuditLog.count({ where: { targetType: 'SupportTicket', targetId: ticketId } }), ticketAuditCount + 1)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/support/tickets/${ticketId}`, { status: 'escalated' })).status, 400)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/support/tickets/${ticketId}`, { status: 'closed', userId: bobUser.id })).status, 400)
+
+  const adminViewSource = fs.readFileSync(path.resolve(process.cwd(), 'frontend', 'public', 'js', 'views', 'admin.js'), 'utf8')
+  assert.ok(adminViewSource.includes("h('td', { text: ticket.subject })"))
+  assert.ok(adminViewSource.includes("h('li', { text: message.body })"))
+  assert.ok(!adminViewSource.includes('innerHTML'), 'Admin ticket fields must not be assigned through innerHTML')
+  assert.ok(adminViewSource.includes("document.addEventListener('keydown', onEscape)"))
+  assert.ok(adminViewSource.includes("event.key === 'Escape') finish(false)"))
+  for (const confirmation of ['Deactivate account?', 'Delete product?', 'Deactivate coupon?', 'Cancel order?', 'Close support ticket?']) {
+    assert.ok(adminViewSource.includes(confirmation), `Expected destructive action confirmation: ${confirmation}`)
+  }
+  assert.ok(adminViewSource.includes("apiFetch(`/api/admin/products/${product.id}`, { method: 'PUT', json: payload })"), 'Edit Product must save through apiFetch')
+  const apiSource = fs.readFileSync(path.resolve(process.cwd(), 'frontend', 'public', 'js', 'api.js'), 'utf8')
+  assert.ok(apiSource.includes("headers.set('X-CSRF-Token', csrfToken)"), 'apiFetch must attach CSRF tokens to writes')
+  const mainSource = fs.readFileSync(path.resolve(process.cwd(), 'frontend', 'public', 'js', 'main.js'), 'utf8')
+  assert.ok(mainSource.includes("classList.toggle('hidden', !isLoggedIn || user.role !== 'admin')"), 'Admin link is hidden for non-admin users')
+  assert.ok(mainSource.includes("if (state.user?.role !== 'admin') { navigate('#/'); return }"), 'Non-admin #/admin access redirects before renderAdmin()')
+
+  // Admin gift-card DTO masks all codes, including redeemed ones, and the codes do not escape through other admin payloads.
+  const privateCodes = ['GC-ABCD-EFGH-JKLM', 'GC-NPQR-STUV-WXYZ', 'GC-2345-6789-ABCD', 'GC-EFGH-JKLM-NPQR']
+  const testCards = await Promise.all([
+    GiftCard.create({ code: privateCodes[0], amount: 25, purchasedByUserId: aliceUser.id, status: 'active', expiresAt: new Date(Date.now() + 60_000) }),
+    GiftCard.create({ code: privateCodes[1], amount: 25, purchasedByUserId: aliceUser.id, status: 'void', expiresAt: new Date(Date.now() + 60_000) }),
+    GiftCard.create({ code: privateCodes[2], amount: 25, purchasedByUserId: aliceUser.id, status: 'active', expiresAt: new Date(Date.now() - 60_000) }),
+    GiftCard.create({ code: privateCodes[3], amount: 25, purchasedByUserId: aliceUser.id, redeemedByUserId: bobUser.id, status: 'redeemed', expiresAt: new Date(Date.now() + 60_000) })
+  ])
+  const cardResponse = await admin.request('GET', '/api/admin/gift-cards')
+  assert.equal(cardResponse.status, 200)
+  const adminCards = cardResponse.data.data as Array<{ id: number, code: string, status: string }>
+  for (const [index, card] of testCards.entries()) {
+    const dto = adminCards.find((entry) => entry.id === card.id)
+    assert.ok(dto)
+    assert.equal(dto.code, `GC-****-****-${privateCodes[index].slice(-4)}`)
+    assert.ok(!JSON.stringify(dto).includes(privateCodes[index]))
+  }
+  const overviewResponse = await admin.request('GET', '/api/admin/overview')
+  const preAuditResponse = await admin.request('GET', '/api/admin/audit-logs')
+  const otherAdminResponses = await Promise.all([
+    admin.request('GET', '/api/admin/users'), admin.request('GET', '/api/admin/products'),
+    admin.request('GET', '/api/admin/coupons'), admin.request('GET', '/api/admin/orders'),
+    admin.request('GET', '/api/admin/support/tickets')
+  ])
+  for (const payload of [cardResponse.data, overviewResponse.data, preAuditResponse.data, ...otherAdminResponses.map((response) => response.data)]) {
+    for (const code of privateCodes) assert.ok(!JSON.stringify(payload).includes(code))
+  }
+
+  // All current admin mutation routes, including role change, have one audit row per successful operation.
+  const bobRoleChange = await requestWithCsrf(admin, 'PATCH', `/api/admin/users/${bobUser.id}`, { role: 'admin' })
+  assert.equal(bobRoleChange.status, 200)
+  assert.equal(await AuditLog.count({ where: { targetType: 'User', targetId: bobUser.id, action: 'user.updated' } }), 1)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/users/${bobUser.id}`, { role: 'customer' })).status, 200)
+  const bobDeactivate = await requestWithCsrf(admin, 'DELETE', `/api/admin/users/${bobUser.id}`, {})
+  assert.equal(bobDeactivate.status, 200)
+  assert.equal(await AuditLog.count({ where: { targetType: 'User', targetId: bobUser.id, action: 'user.deactivated' } }), 1)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/users/${bobUser.id}`, { isActive: true })).status, 200)
+
+  // Self-demotion/deactivation/deletion are rejected even with a sole admin; this is stricter than a conditional last-admin check.
+  assert.equal(await User.count({ where: { role: 'admin', isActive: true } }), 1)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/users/${adminUser.id}`, { role: 'customer' })).status, 400)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/users/${adminUser.id}`, { isActive: false })).status, 400)
+  assert.equal((await requestWithCsrf(admin, 'DELETE', `/api/admin/users/${adminUser.id}`, {})).status, 400)
+  assert.equal(await User.count({ where: { role: 'admin', isActive: true } }), 1)
+
+  const createdProduct = await requestWithCsrf(admin, 'POST', '/api/admin/products', {
+    name: 'Audit Test Product', description: 'Product for verifying audit coverage.', category: 'Testing', price: 12.5, stock: 3
+  })
+  assert.equal(createdProduct.status, 201)
+  const productId = (createdProduct.data.data as { id: number }).id
+  assert.equal(await AuditLog.count({ where: { targetType: 'Product', targetId: productId, action: 'product.created' } }), 1)
+  assert.equal((await requestWithCsrf(admin, 'PUT', `/api/admin/products/${productId}`, { name: 'Updated Audit Product' })).status, 200)
+  assert.equal(await AuditLog.count({ where: { targetType: 'Product', targetId: productId, action: 'product.updated' } }), 1)
+  assert.equal((await requestWithCsrf(admin, 'DELETE', `/api/admin/products/${productId}`, {})).status, 200)
+  assert.equal(await AuditLog.count({ where: { targetType: 'Product', targetId: productId, action: 'product.deleted' } }), 1)
+  assert.ok(await Quantity.findOne({ where: { productId } }), 'Product deletion is a soft-delete; its stock row is retained')
+
+  const couponCode = `AUDIT${Date.now().toString().slice(-6)}`
+  const createdCoupon = await requestWithCsrf(admin, 'POST', '/api/admin/coupons', { code: couponCode, discountPercent: 12, maxUses: 5 })
+  assert.equal(createdCoupon.status, 201)
+  const couponId = (createdCoupon.data.data as { id: number }).id
+  assert.equal(await AuditLog.count({ where: { targetType: 'Coupon', targetId: couponId, action: 'coupon.created' } }), 1)
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/coupons/${couponId}`, { maxUses: 6 })).status, 200)
+  assert.equal(await AuditLog.count({ where: { targetType: 'Coupon', targetId: couponId, action: 'coupon.updated' } }), 1)
+  assert.equal((await requestWithCsrf(admin, 'DELETE', `/api/admin/coupons/${couponId}`, {})).status, 200)
+  assert.equal(await AuditLog.count({ where: { targetType: 'Coupon', targetId: couponId, action: 'coupon.deactivated' } }), 1)
+
+  // The audit API is read-only: all conventional mutation methods return 404 and leave rows unchanged.
+  const immutableAuditCount = await AuditLog.count()
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    for (const url of ['/api/admin/audit-logs', `/api/admin/audit-logs/${ticketId}`]) {
+      const result = await requestWithCsrf(admin, method, url, { summary: 'tamper attempt' })
+      assert.equal(result.status, 404, `${method} ${url} mutation must not be routed`)
+    }
+  }
+  assert.equal(await AuditLog.count(), immutableAuditCount)
+
+  // Create more than 100 dated rows to verify cap and descending order deterministically.
+  const timestampBase = Date.now() + 120_000
+  const paginationRows = await AuditLog.bulkCreate(Array.from({ length: 105 }, (_, index) => ({
+    actorUserId: adminUser.id, action: 'test.pagination', targetType: 'Test', targetId: index,
+    summary: 'Safe pagination test summary', createdAt: new Date(timestampBase + index * 1000), updatedAt: new Date(timestampBase + index * 1000)
+  })))
+  const auditResponse = await admin.request('GET', '/api/admin/audit-logs')
+  assert.equal(auditResponse.status, 200)
+  const auditEntries = auditResponse.data.data as Array<{ actorUserId: number, action: string, targetId: number | null, summary: string, createdAt: string }>
+  assert.equal(auditEntries.length, 100)
+  assert.equal(auditEntries[0].targetId, 104, 'Newest audit row must be returned first')
+  assert.ok(auditEntries.every((entry, index) => index === 0 || Date.parse(auditEntries[index - 1].createdAt) >= Date.parse(entry.createdAt)), 'Audit rows must be newest first')
+  const alicePasswordHash = aliceUser.passwordHash
+  const bobPasswordHash = bobUser.passwordHash
+  const sensitiveValues = [adminUser.passwordHash, alicePasswordHash, bobPasswordHash, ...[admin, alice, bob].flatMap((client) => [client.cookies.get('jwt') || '', client.cookies.get('csrf_token') || '']), ...privateCodes].filter(Boolean)
+  for (const entry of auditEntries) {
+    for (const sensitiveValue of sensitiveValues) assert.ok(!entry.summary.includes(sensitiveValue), 'Audit summary must not contain credentials, tokens, or gift-card codes')
+  }
+  const allAuditRows = await AuditLog.findAll({ attributes: ['summary'] })
+  for (const entry of allAuditRows) {
+    for (const sensitiveValue of sensitiveValues) assert.ok(!entry.summary.includes(sensitiveValue), 'No stored audit summary may contain credentials, tokens, or gift-card codes')
+  }
+
+  // The KPI contract is computed from the current seeded/test database state; cancelled orders are excluded from gross revenue.
+  const [expectedUsers, expectedProducts, currentOrders, expectedOpenTickets, expectedCoupons] = await Promise.all([
+    User.count(), Product.count({ where: { isDeleted: false } }), Order.findAll(),
+    SupportTicket.count({ where: { status: ['open', 'pending'] } }), Coupon.count({ where: { isActive: true } })
+  ])
+  const expectedGrossRevenue = Number(currentOrders.filter((entry) => ['Confirmed', 'Processing', 'Shipped', 'Delivered'].includes(entry.status)).reduce((sum, entry) => sum + Number(entry.totalPaid), 0).toFixed(2))
+  const liveOverview = await admin.request('GET', '/api/admin/overview')
+  const kpis = liveOverview.data.data as Record<string, number>
+  assert.equal(kpis.users, expectedUsers)
+  assert.equal(kpis.activeProducts, expectedProducts)
+  assert.equal(kpis.orders, currentOrders.length)
+  assert.equal(kpis.grossRevenue, expectedGrossRevenue)
+  assert.equal(kpis.openTickets, expectedOpenTickets)
+  assert.equal(kpis.activeCoupons, expectedCoupons)
+  assert.ok(!currentOrders.filter((entry) => entry.status === 'Cancelled').some((entry) => Number(entry.totalPaid) > 0 && expectedGrossRevenue < Number(entry.totalPaid)), 'Cancelled order totals must not contribute to gross revenue')
+
+  await AuditLog.destroy({ where: { id: paginationRows.map((entry) => entry.id) } })
+  await GiftCard.destroy({ where: { id: testCards.map((card) => card.id) } })
+  await SupportTicket.destroy({ where: { id: ticketId } })
+  await SupportMessage.destroy({ where: { ticketId } })
+  await Product.destroy({ where: { id: productId } })
+  await Quantity.destroy({ where: { productId } })
+  await Coupon.destroy({ where: { id: couponId } })
+  await Order.update({ status: originalOrderStatus }, { where: { id: order.id } })
 })

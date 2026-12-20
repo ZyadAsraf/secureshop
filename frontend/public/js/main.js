@@ -123,8 +123,8 @@ async function showRoute (route) {
   else if (route.name === 'gift-cards') await renderGiftCards(content)
   else if (route.name === 'support') await renderSupport(content)
   else if (route.name === 'admin') {
-    if (state.user?.role !== 'admin') content.replaceChildren(h('section', { className: 'empty-state' }, h('h1', { text: 'Admin access only' }), h('p', { text: 'This section is restricted to administrators.' })))
-    else await renderAdmin(content)
+    if (state.user?.role !== 'admin') { navigate('#/'); return }
+    await renderAdmin(content)
   } else content.replaceChildren(h('section', { className: 'empty-state' }, h('h1', { text: 'Page not found' }), h('p', { text: 'That address does not match a CircuitBay page.' }), h('a', { className: 'button button-accent', href: '#/', text: 'Return to the shop' })))
   document.getElementById('main-nav').classList.remove('open')
   document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false')

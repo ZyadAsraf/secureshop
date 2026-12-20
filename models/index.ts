@@ -476,6 +476,28 @@ SupportMessage.init(
   { sequelize, modelName: 'SupportMessage', tableName: 'SupportMessages', indexes: [{ fields: ['ticketId', 'createdAt'] }] }
 )
 
+export class AuditLog extends Model {
+  declare id: number
+  declare actorUserId: number
+  declare action: string
+  declare targetType: string
+  declare targetId: number | null
+  declare summary: string
+  declare createdAt: Date
+}
+
+AuditLog.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    actorUserId: { type: DataTypes.INTEGER, allowNull: false },
+    action: { type: DataTypes.STRING(80), allowNull: false },
+    targetType: { type: DataTypes.STRING(80), allowNull: false },
+    targetId: { type: DataTypes.INTEGER, allowNull: true },
+    summary: { type: DataTypes.STRING(500), allowNull: false }
+  },
+  { sequelize, modelName: 'AuditLog', tableName: 'AuditLogs', indexes: [{ fields: ['createdAt'] }, { fields: ['actorUserId', 'createdAt'] }] }
+)
+
 // Associations
 User.hasOne(Wallet, { foreignKey: 'userId' })
 Wallet.belongsTo(User, { foreignKey: 'userId' })
