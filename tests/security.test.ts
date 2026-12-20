@@ -15,7 +15,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { createApp } from '../server'
 import { seedDatabase } from '../scripts/seed'
-import { BasketItem, Coupon, Notification, Order, SupportTicket, User, Wallet, sequelize } from '../models'
+import { BasketItem, Coupon, Notification, Order, OrderItem, SupportTicket, User, Wallet, sequelize } from '../models'
 import { signJwt } from '../lib/security'
 
 class TestClient {
@@ -106,6 +106,23 @@ class TestClient {
     }
     return { status: res.status, data, headers: res.headers, setCookies }
   }
+}
+
+async function requestWithCsrf (client: TestClient, method: string, urlPath: string, json: unknown) {
+  const csrfToken = await client.ensureCsrf()
+  assert.ok(csrfToken.length > 0, 'Expected a valid CSRF token for a write request')
+  return await client.request(method, urlPath, { json, headers: { 'X-CSRF-Token': csrfToken } })
+}
+
+async function databaseTableCounts (): Promise<Map<string, number>> {
+  const tables = await sequelize.getQueryInterface().showAllTables()
+  const counts = await Promise.all(tables.map(async (table) => {
+    const tableName = String(table).replace(/"/g, '""')
+    const [rows] = await sequelize.query(`SELECT COUNT(*) AS count FROM "${tableName}"`)
+    const row = (rows as Array<{ count: number | string }>)[0]
+    return [String(table), Number(row.count)] as const
+  }))
+  return new Map(counts)
 }
 
 let server: http.Server
@@ -780,4 +797,141 @@ test('Step 3: Notification and support ticket ownership, validation, and event m
   assert.ok(((await alice.request('GET', '/rest/notifications')).data.data as Array<{ title: string, message: string }>).some((item) => item.title === 'Support replied' && item.message.includes('new reply')))
   const storedTicket = await SupportTicket.findByPk(ticketId)
   assert.equal(storedTicket?.userId, aliceUser!.id)
+})
+
+test('Step 4: Invoice and returns access, validation, and no-settlement contract', async () => {
+  const aliceUser = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  const bobUser = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  const adminUser = await User.findOne({ where: { email: 'admin@secureshop.local' } })
+  const aliceOrder = await Order.findOne({ where: { userId: aliceUser!.id } })
+  const bobOrder = await Order.findOne({ where: { userId: bobUser!.id } })
+  assert.ok(aliceOrder && bobOrder)
+  const aliceItems = await OrderItem.findAll({ where: { orderId: aliceOrder.id } })
+  const bobItems = await OrderItem.findAll({ where: { orderId: bobOrder.id } })
+  assert.ok(aliceItems.length > 0 && bobItems.length > 0)
+  const aliceItem = aliceItems[0]
+  const bobItem = bobItems[0]
+  const alice = new TestClient(baseUrl)
+  alice.cookies.set('jwt', signJwt({ id: aliceUser!.id, email: aliceUser!.email, role: 'customer' }).token)
+  const bob = new TestClient(baseUrl)
+  bob.cookies.set('jwt', signJwt({ id: bobUser!.id, email: bobUser!.email, role: 'customer' }).token)
+  const admin = new TestClient(baseUrl)
+  admin.cookies.set('jwt', signJwt({ id: adminUser!.id, email: adminUser!.email, role: 'admin' }).token)
+
+  // Invoice authentication, owner DTO, cross-user denial, admin access, and malformed IDs.
+  const unauthenticatedInvoice = await new TestClient(baseUrl).request('GET', `/rest/orders/${aliceOrder.id}/invoice`)
+  assert.equal(unauthenticatedInvoice.status, 401)
+  const invoice = await alice.request('GET', `/rest/orders/${aliceOrder.id}/invoice`)
+  assert.equal(invoice.status, 200)
+  const invoiceData = invoice.data.data as {
+    orderId: number
+    orderNumber: string
+    customer: { name: string, email: string }
+    shippingAddress: string
+    items: Array<{ productName: string, quantity: number, unitPrice: number, lineTotal: number }>
+    subtotal: number
+    discountAmount: number
+    totalPaid: number
+  }
+  assert.equal(invoiceData.orderId, aliceOrder.id)
+  assert.equal(invoiceData.orderNumber, aliceOrder.orderNumber)
+  assert.equal(invoiceData.customer.email, aliceUser!.email)
+  assert.equal(invoiceData.shippingAddress, aliceOrder.shippingAddress)
+  assert.ok(invoiceData.items.some((item) => item.productName === aliceItem.productName))
+  assert.ok(invoiceData.items.every((item) => Number.isFinite(item.lineTotal) && Number.isFinite(item.unitPrice)))
+  assert.equal(invoiceData.subtotal, aliceOrder.subtotal)
+  assert.equal(invoiceData.discountAmount, aliceOrder.discountAmount)
+  assert.equal(invoiceData.totalPaid, aliceOrder.totalPaid)
+  const serializedInvoice = JSON.stringify(invoice.data)
+  assert.ok(!serializedInvoice.includes('passwordHash'))
+  assert.ok(!serializedInvoice.includes('tokenHash'))
+  assert.ok(!serializedInvoice.includes('jwt'))
+  assert.ok(!serializedInvoice.includes(bobUser!.email))
+  assert.ok(!serializedInvoice.includes(bobUser!.name))
+  assert.ok(!serializedInvoice.includes(adminUser!.email))
+  assert.ok(!serializedInvoice.includes(adminUser!.name))
+
+  const forbiddenInvoice = await bob.request('GET', `/rest/orders/${aliceOrder.id}/invoice`)
+  assert.ok([403, 404].includes(forbiddenInvoice.status))
+  const forbiddenInvoiceBody = JSON.stringify(forbiddenInvoice.data)
+  assert.ok(!('data' in forbiddenInvoice.data))
+  assert.ok(!forbiddenInvoiceBody.includes(aliceOrder.orderNumber))
+  assert.ok(!forbiddenInvoiceBody.includes(aliceOrder.shippingAddress))
+  assert.ok(!forbiddenInvoiceBody.includes(aliceItem.productName))
+  const adminInvoice = await admin.request('GET', `/rest/orders/${aliceOrder.id}/invoice`)
+  assert.equal(adminInvoice.status, 200)
+  const adminOtherInvoice = await admin.request('GET', `/rest/orders/${bobOrder.id}/invoice`)
+  assert.equal(adminOtherInvoice.status, 200)
+  assert.equal((adminOtherInvoice.data.data as { orderId: number }).orderId, bobOrder.id)
+  assert.equal((await alice.request('GET', '/rest/orders/999999/invoice')).status, 404)
+  assert.equal((await alice.request('GET', '/rest/orders/abc/invoice')).status, 400)
+
+  // Return history is owner/admin-only and authenticated.
+  assert.equal((await new TestClient(baseUrl).request('GET', `/rest/orders/${aliceOrder.id}/returns`)).status, 401)
+  const returnHistory = await alice.request('GET', `/rest/orders/${aliceOrder!.id}/returns`)
+  assert.equal(returnHistory.status, 200)
+  assert.deepEqual(returnHistory.data.data, [])
+  assert.ok([403, 404].includes((await bob.request('GET', `/rest/orders/${aliceOrder.id}/returns`)).status))
+  assert.equal((await admin.request('GET', `/rest/orders/${aliceOrder.id}/returns`)).status, 200)
+  assert.equal((await alice.request('GET', '/rest/orders/999999/returns')).status, 404)
+
+  // Even unauthenticated writes carry a valid CSRF token, so the request reaches auth/route logic.
+  const validPayload = {
+    items: [{ orderItemId: aliceItem.id, quantity: 1, reason: 'damaged' }],
+    settlementMethod: 'store_credit'
+  }
+  const anonymousPost = await requestWithCsrf(new TestClient(baseUrl), 'POST', `/rest/orders/${aliceOrder.id}/returns`, validPayload)
+  assert.equal(anonymousPost.status, 401)
+
+  const beforeUnauthorizedPost = await databaseTableCounts()
+  const aliceWallet = await Wallet.findOne({ where: { userId: aliceUser!.id } })
+  const walletBeforeUnauthorized = aliceWallet!.balance
+  const statusBeforeUnauthorized = aliceOrder.status
+  const forbiddenPost = await requestWithCsrf(bob, 'POST', `/rest/orders/${aliceOrder.id}/returns`, validPayload)
+  assert.ok([403, 404].includes(forbiddenPost.status))
+  const forbiddenBeforePayloadValidation = await requestWithCsrf(bob, 'POST', `/rest/orders/${aliceOrder.id}/returns`, { refundAmount: 999 })
+  assert.ok([403, 404].includes(forbiddenBeforePayloadValidation.status), 'Order ownership must be checked before processing the body')
+  assert.deepEqual(await databaseTableCounts(), beforeUnauthorizedPost)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance, walletBeforeUnauthorized)
+  assert.equal((await Order.findByPk(aliceOrder.id))!.status, statusBeforeUnauthorized)
+
+  const beforeValidPost = await databaseTableCounts()
+  const walletBeforeValid = (await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance
+  const statusBeforeValid = (await Order.findByPk(aliceOrder.id))!.status
+  const request = await requestWithCsrf(alice, 'POST', `/rest/orders/${aliceOrder.id}/returns`, validPayload)
+  assert.equal(request.status, 501)
+  assert.equal(request.data.code, 'NOT_IMPLEMENTED')
+  assert.deepEqual(await databaseTableCounts(), beforeValidPost)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance, walletBeforeValid)
+  assert.equal((await Order.findByPk(aliceOrder.id))!.status, statusBeforeValid)
+
+  // Each strict-schema violation is sent with CSRF and rejected by route validation.
+  const invalidBodies: Array<[string, unknown]> = [
+    ['unknown extra field', { ...validPayload, refundAmount: 999 }],
+    ['invalid reason', { ...validPayload, items: [{ ...validPayload.items[0], reason: 'because' }] }],
+    ['invalid settlement method', { ...validPayload, settlementMethod: 'cash' }],
+    ['quantity zero', { ...validPayload, items: [{ ...validPayload.items[0], quantity: 0 }] }],
+    ['negative quantity', { ...validPayload, items: [{ ...validPayload.items[0], quantity: -1 }] }],
+    ['non-integer quantity', { ...validPayload, items: [{ ...validPayload.items[0], quantity: 1.5 }] }],
+    ['empty items', { ...validPayload, items: [] }],
+    ['missing reason', { ...validPayload, items: [{ orderItemId: aliceItem.id, quantity: 1 }] }],
+    ['client price and refund totals', { ...validPayload, items: [{ ...validPayload.items[0], unitPrice: 0.01, refundTotal: 0.01 }], refundAmount: 0.01 }],
+    ['client user id', { ...validPayload, userId: bobUser!.id }]
+  ]
+  for (const [label, body] of invalidBodies) {
+    const invalid = await requestWithCsrf(alice, 'POST', `/rest/orders/${aliceOrder.id}/returns`, body)
+    assert.equal(invalid.status, 400, `Expected ${label} to fail strict validation`)
+    assert.equal(invalid.data.code, 'VALIDATION_ERROR', `Expected validation error for ${label}`)
+  }
+
+  const wrongOrderItem = await requestWithCsrf(alice, 'POST', `/rest/orders/${aliceOrder.id}/returns`, {
+    items: [{ orderItemId: bobItem.id, quantity: 1, reason: 'damaged' }],
+    settlementMethod: 'store_credit'
+  })
+  assert.equal(wrongOrderItem.status, 404)
+  const excessiveQuantity = await requestWithCsrf(alice, 'POST', `/rest/orders/${aliceOrder.id}/returns`, {
+    items: [{ orderItemId: aliceItem.id, quantity: aliceItem.quantity + 1, reason: 'damaged' }],
+    settlementMethod: 'store_credit'
+  })
+  assert.equal(excessiveQuantity.status, 400)
 })

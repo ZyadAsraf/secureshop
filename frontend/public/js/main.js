@@ -7,7 +7,7 @@ import { renderCart } from './views/cart.js'
 import { renderCheckout } from './views/checkout.js'
 import { renderAuth } from './views/auth.js'
 import { renderAccount } from './views/account.js'
-import { renderOrders } from './views/orders.js'
+import { renderOrders, renderReturns } from './views/orders.js'
 import { renderAdmin } from './views/admin.js'
 import { renderWishlist } from './views/wishlist.js'
 import { renderGiftCards } from './views/giftcards.js'
@@ -107,6 +107,7 @@ const storefrontOptions = {
 }
 
 async function showRoute (route) {
+  document.body.classList.remove('printing-invoice')
   const heading = route.name === 'home' ? 'CircuitBay storefront' : `CircuitBay ${route.name}`
   content.setAttribute('aria-label', heading)
   if (route.name === 'home') await renderHome(content, { ...storefrontOptions, initialQuery: route.params.q || '' })
@@ -117,7 +118,7 @@ async function showRoute (route) {
   else if (route.name === 'account') await renderAccount(content, { setUser, onNotificationsChange: refreshNotificationCount })
   else if (route.name === 'account/notifications') await renderNotificationCenter(content, { onChange: refreshNotificationCount })
   else if (route.name === 'account/orders') await renderOrders(content)
-  else if (route.name === 'account/returns') content.replaceChildren(h('section', { className: 'empty-state' }, h('h1', { text: 'Returns' }), h('p', { text: 'Return requests and tracking are coming in a later phase.' }), h('a', { href: '#/account/orders', text: 'View your orders' })))
+  else if (route.name === 'account/returns') await renderReturns(content)
   else if (route.name === 'wishlist') await renderWishlist(content, { wishlistIds: state.wishlistIds, addToCart, toggleWishlist })
   else if (route.name === 'gift-cards') await renderGiftCards(content)
   else if (route.name === 'support') await renderSupport(content)

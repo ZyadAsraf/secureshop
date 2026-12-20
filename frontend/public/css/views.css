@@ -80,6 +80,39 @@
 .ticket-messages { max-width: 850px; }
 .ticket-message { display: grid; gap: .75rem; }
 .ticket-message.staff-message { border-left: 5px solid var(--color-accent); }
+.order-details { display: grid; gap: 1rem; }
+.order-details > summary { width: fit-content; cursor: pointer; font-weight: 900; text-decoration: underline; text-decoration-color: var(--color-accent); text-decoration-thickness: 2px; }
+.order-timeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .45rem; padding: 0; list-style: none; }
+.order-timeline-step { padding: .65rem .35rem; border: 2px solid var(--color-muted); color: var(--color-muted); font-size: .75rem; font-weight: 850; text-align: center; }
+.order-timeline-step.complete, .order-timeline-step.current { border-color: var(--color-accent); color: var(--color-accent-text); }
+.order-timeline-step.current { background: var(--color-accent); color: #111315; }
+.order-timeline-step.cancelled { border-color: var(--color-danger); color: var(--color-danger); }
+.return-items-fieldset { display: grid; gap: .7rem; min-width: 0; margin: 0; padding: 1rem; border: 2px solid var(--color-border); }
+.return-items-fieldset legend { padding-inline: .35rem; font-weight: 900; }
+.return-radio-choice { display: flex; grid-template-columns: auto 1fr; align-items: center; gap: .6rem; }
+.return-item-row { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding-block: .45rem; border-bottom: 1px solid var(--color-muted); }
+.return-item-choice { display: flex; grid-template-columns: auto 1fr; align-items: center; gap: .6rem; min-width: 0; }
+.return-quantity { width: 90px; }
+.return-history-list, .return-form { max-width: 780px; }
+.return-result:empty { display: none; }
+.invoice-print-view { gap: 1.5rem; background: #fff; color: #111315; }
+.invoice-heading, .invoice-meta { display: flex; justify-content: space-between; gap: 1.5rem; }
+.invoice-heading h1 { margin: 0; }
+.invoice-number { align-self: center; font-size: 1.2rem; }
+.invoice-meta > div { min-width: 0; }
+.invoice-meta p { margin: .25rem 0; }
+.invoice-table { width: 100%; border-collapse: collapse; }
+.invoice-table th, .invoice-table td { padding: .7rem; border-bottom: 1px solid #8a8a8a; text-align: left; }
+.invoice-table th:not(:first-child), .invoice-table td:not(:first-child) { text-align: right; }
+.invoice-totals { width: min(360px, 100%); margin-left: auto; }
+.invoice-totals p { display: flex; justify-content: space-between; gap: 1rem; }
+.invoice-grand-total { padding-top: .75rem; border-top: 2px solid #111315; font-size: 1.15rem; }
+@media print {
+	body.printing-invoice * { visibility: hidden !important; }
+	body.printing-invoice .invoice-print-view, body.printing-invoice .invoice-print-view * { visibility: visible !important; }
+	body.printing-invoice .invoice-print-view { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; box-shadow: none; color: #111315; }
+	body.printing-invoice .no-print { display: none !important; }
+}
 @keyframes drawer-in { from { transform: translateX(16px); opacity: .7; } to { transform: translateX(0); opacity: 1; } }
 @media (max-width: 720px) {
 	.account-sidebar { position: static; }
@@ -89,6 +122,9 @@
 	.wishlist-row > .inline-actions:last-child { justify-content: flex-start; }
 	.support-columns { grid-template-columns: 1fr; }
 	.notification-drawer-content { padding: .8rem; }
+	.order-timeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.invoice-heading, .invoice-meta { flex-direction: column; }
+	.return-item-row { align-items: flex-start; }
 }
 @media (max-width: 1000px) { .product-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .catalogue-toolbar { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 720px) { .hero { grid-template-columns: 1fr; } .hero-art { min-height: 180px; } .collection-row { grid-template-columns: 1fr; } .trust-row { grid-template-columns: repeat(2, 1fr); } .product-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cart-layout, .account-layout { grid-template-columns: 1fr; } .product-detail { grid-template-columns: 1fr; } }
