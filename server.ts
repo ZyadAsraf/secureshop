@@ -7,6 +7,7 @@ import cookieParser from 'cookie-parser'
 
 import { initDatabase } from './models'
 import { csrfProtection, issueCsrfToken } from './middleware/csrf'
+import { apiLimiter } from './middleware/rateLimit'
 import { errorHandler } from './middleware/errorHandler'
 
 import registerRoutes from './routes/register'
@@ -82,7 +83,7 @@ export function createApp () {
   app.use(cookieParser(process.env.COOKIE_SECRET || undefined))
 
   // 4. Removed OWASP Juice Shop CTF / Debug Routes (T12 CWE-200)
-  const blockedLegacyPaths = ['/ftp', '/encryptionkeys', '/metrics', '/score-board', '/b2b/v2/orders', '/api-docs']
+  const blockedLegacyPaths = ['/ftp', '/encryptionkeys', '/metrics', '/score-board', '/b2b/v2/orders', '/api-docs', '/.env', '/.git', '/swagger', '/graphql', '/debug']
   for (const blockedPath of blockedLegacyPaths) {
     app.all(blockedPath, (_req, res) => {
       res.status(404).json({ error: 'Endpoint not found', code: 'NOT_FOUND' })
@@ -92,7 +93,8 @@ export function createApp () {
     })
   }
 
-  // 5. CSRF Token Issuance & Global CSRF Protection (CWE-352)
+  // 5. CSRF Token Issuance, API Rate Limit & Global CSRF Protection (CWE-352)
+  app.use(['/api', '/rest'], apiLimiter)
   app.get('/rest/csrf-token', issueCsrfToken)
   app.use(csrfProtection)
 

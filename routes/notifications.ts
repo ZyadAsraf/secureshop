@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { Notification } from '../models'
 import { requireAuth } from '../middleware/auth'
+import { sensitiveActionLimiter } from '../middleware/rateLimit'
 import { validateParams } from '../middleware/validate'
 
 const router = Router()
@@ -9,6 +10,7 @@ const idSchema = z.object({ id: z.coerce.number().int().positive() }).strict()
 
 router.get('/rest/notifications', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const userId = req.user!.id
     const [notifications, unreadCount] = await Promise.all([
       Notification.findAll({
@@ -23,7 +25,7 @@ router.get('/rest/notifications', requireAuth, async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
-router.patch('/rest/notifications/:id/read', requireAuth, validateParams(idSchema), async (req, res, next) => {
+router.patch('/rest/notifications/:id/read', requireAuth, sensitiveActionLimiter, validateParams(idSchema), async (req, res, next) => {
   try {
     const { id } = req.params as unknown as z.infer<typeof idSchema>
     const notification = await Notification.findByPk(id)
@@ -40,7 +42,7 @@ router.patch('/rest/notifications/:id/read', requireAuth, validateParams(idSchem
   } catch (err) { next(err) }
 })
 
-router.post('/rest/notifications/read-all', requireAuth, async (req, res, next) => {
+router.post('/rest/notifications/read-all', requireAuth, sensitiveActionLimiter, async (req, res, next) => {
   try {
     await Notification.update({ isRead: true }, { where: { userId: req.user!.id, isRead: false } })
     res.json({ message: 'All notifications marked as read.' })

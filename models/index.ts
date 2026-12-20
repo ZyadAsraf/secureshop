@@ -26,6 +26,7 @@ export class User extends Model {
   declare failedLoginAttempts: number
   declare lockedUntil: Date | null
   declare avatarUrl: string | null
+  declare tokenVersion: number
 }
 
 User.init(
@@ -39,7 +40,8 @@ User.init(
     isActive: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
     failedLoginAttempts: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     lockedUntil: { type: DataTypes.DATE, allowNull: true },
-    avatarUrl: { type: DataTypes.STRING(255), allowNull: true }
+    avatarUrl: { type: DataTypes.STRING(255), allowNull: true },
+    tokenVersion: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 }
   },
   { sequelize, modelName: 'User', tableName: 'Users' }
 )

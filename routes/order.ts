@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { Router } from 'express'
+import { QueryTypes, Transaction } from 'sequelize'
 import { z } from 'zod'
 import {
   Basket,
@@ -16,6 +17,7 @@ import {
 import { sanitizePlainText } from '../lib/security'
 import { createNotification } from '../lib/notifications'
 import { requireAuth } from '../middleware/auth'
+import { checkoutLimiter } from '../middleware/rateLimit'
 import { validateBody } from '../middleware/validate'
 
 const router = Router()
@@ -57,12 +59,20 @@ class CheckoutHttpError extends Error {
   }
 }
 
+function affectedRows (result: unknown): number {
+  return typeof result === 'number' ? result : 0
+}
+
+function sqliteDateTime (date: Date): string {
+  return date.toISOString().replace('T', ' ').replace('Z', ' +00:00')
+}
+
 /**
  * E12: POST /rest/checkout
  * Recomputes prices & discounts server-side inside an atomic SQLite transaction
  * with conditional Wallet.balance >= totalPaid check to defeat TOCTOU double-spending.
  */
-router.post('/rest/checkout', requireAuth, validateBody(checkoutSchema), async (req, res, next) => {
+router.post('/rest/checkout', requireAuth, checkoutLimiter, validateBody(checkoutSchema), async (req, res, next) => {
   try {
     const { shippingAddress } = req.body as z.infer<typeof checkoutSchema>
     const cleanAddress = sanitizePlainText(shippingAddress)
@@ -73,7 +83,7 @@ router.post('/rest/checkout', requireAuth, validateBody(checkoutSchema), async (
 
     const userId = req.user!.id
     const result = await withUserCheckoutLock(userId, async () => {
-      return await sequelize.transaction(async (t) => {
+      return await sequelize.transaction({ type: Transaction.TYPES.IMMEDIATE }, async (t) => {
         const basket = await Basket.findOne({ where: { userId }, transaction: t })
         if (!basket) {
           throw new CheckoutHttpError(400, 'EMPTY_BASKET', 'Your shopping cart is empty')
@@ -148,22 +158,31 @@ router.post('/rest/checkout', requireAuth, validateBody(checkoutSchema), async (
           throw new CheckoutHttpError(409, 'INSUFFICIENT_FUNDS', 'Insufficient store credit balance')
         }
 
-        const [, updateMeta] = await sequelize.query(
+        const nowSql = sqliteDateTime(new Date())
+        const walletResult = await sequelize.query(
           'UPDATE Wallets SET balance = ROUND(balance - :totalPaid, 2), updatedAt = :now WHERE userId = :userId AND balance >= :totalPaid',
           {
-            replacements: { totalPaid, userId, now: new Date().toISOString() },
-            transaction: t
+            replacements: { totalPaid, userId, now: nowSql },
+            transaction: t,
+            type: QueryTypes.BULKUPDATE
           }
         )
-        const changes = typeof updateMeta === 'object' && updateMeta !== null && 'changes' in updateMeta
-          ? Number((updateMeta as { changes?: number }).changes ?? 0)
-          : 1
-        if (changes !== 1) {
+        if (affectedRows(walletResult) !== 1) {
           throw new CheckoutHttpError(409, 'INSUFFICIENT_FUNDS', 'Insufficient store credit balance')
         }
 
         for (const line of verifiedLines) {
-          await line.stock.update({ quantity: line.stock.quantity - line.quantity }, { transaction: t })
+          const stockResult = await sequelize.query(
+            'UPDATE Quantities SET quantity = quantity - :qty, updatedAt = :now WHERE productId = :productId AND quantity >= :qty',
+            {
+              replacements: { qty: line.quantity, productId: line.product.id, now: nowSql },
+              transaction: t,
+              type: QueryTypes.BULKUPDATE
+            }
+          )
+          if (affectedRows(stockResult) !== 1) {
+            throw new CheckoutHttpError(409, 'INSUFFICIENT_STOCK', `Insufficient stock for ${line.product.name}`)
+          }
         }
 
         const orderNumber = `ORD-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
@@ -196,7 +215,17 @@ router.post('/rest/checkout', requireAuth, validateBody(checkoutSchema), async (
         }
 
         if (appliedCoupon) {
-          await appliedCoupon.update({ usedCount: appliedCoupon.usedCount + 1 }, { transaction: t })
+          const couponResult = await sequelize.query(
+            'UPDATE Coupons SET usedCount = usedCount + 1, updatedAt = :now WHERE id = :couponId AND usedCount < maxUses AND isActive = 1',
+            {
+              replacements: { couponId: appliedCoupon.id, now: nowSql },
+              transaction: t,
+              type: QueryTypes.BULKUPDATE
+            }
+          )
+          if (affectedRows(couponResult) !== 1) {
+            throw new CheckoutHttpError(409, 'COUPON_EXHAUSTED', 'Attached coupon has reached max uses')
+          }
           await CouponRedemption.create(
             {
               couponId: appliedCoupon.id,

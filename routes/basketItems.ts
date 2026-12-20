@@ -43,6 +43,10 @@ router.post('/api/BasketItems', requireAuth, validateBody(addItemSchema), async 
 
     const existing = await BasketItem.findOne({ where: { basketId: basket.id, productId } })
     const desiredQty = (existing?.quantity ?? 0) + quantity
+    if (desiredQty > 99) {
+      res.status(400).json({ error: 'Maximum quantity per cart item is 99', code: 'VALIDATION_ERROR' })
+      return
+    }
     if (desiredQty > availableStock) {
       res.status(409).json({ error: `Insufficient stock (available: ${availableStock})`, code: 'INSUFFICIENT_STOCK' })
       return
@@ -81,6 +85,11 @@ router.put(
         return
       }
 
+      const product = await Product.findOne({ where: { id: item.productId, isDeleted: false } })
+      if (!product) {
+        res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' })
+        return
+      }
       const stock = await Quantity.findOne({ where: { productId: item.productId } })
       const available = stock?.quantity ?? 0
       if (quantity > available) {

@@ -37,11 +37,11 @@ function ticketDto (ticket: SupportTicket) {
   }
 }
 
-function messageDto (message: SupportMessage & { sender?: User }) {
+function messageDto (message: SupportMessage & { sender?: User }, includeSenderId = false) {
   return {
     id: message.id,
     ticketId: message.ticketId,
-    senderUserId: message.senderUserId,
+    ...(includeSenderId ? { senderUserId: message.senderUserId } : {}),
     senderRole: message.senderRole,
     senderName: message.sender?.name ?? (message.senderRole === 'admin' ? 'CircuitBay Support' : 'Customer'),
     body: message.body,
@@ -56,10 +56,12 @@ async function notifyAdmins (title: string, message: string, transaction: Transa
 
 router.get('/rest/support/tickets', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const tickets = await SupportTicket.findAll({
       where: { userId: req.user!.id },
       attributes: ['id', 'ticketNumber', 'userId', 'subject', 'category', 'status', 'orderId', 'createdAt', 'updatedAt'],
-      order: [['updatedAt', 'DESC'], ['id', 'DESC']]
+      order: [['updatedAt', 'DESC'], ['id', 'DESC']],
+      limit: 100
     })
     res.json({ data: tickets.map(ticketDto) })
   } catch (err) { next(err) }
@@ -67,6 +69,7 @@ router.get('/rest/support/tickets', requireAuth, async (req, res, next) => {
 
 router.get('/rest/support/tickets/:id', requireAuth, validateParams(ticketIdSchema), async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const { id } = req.params as unknown as z.infer<typeof ticketIdSchema>
     const ticket = await SupportTicket.findByPk(id)
     if (!ticket) {
@@ -82,7 +85,8 @@ router.get('/rest/support/tickets/:id', requireAuth, validateParams(ticketIdSche
       include: [{ model: User, as: 'sender', attributes: ['name'] }],
       order: [['createdAt', 'ASC'], ['id', 'ASC']]
     })
-    res.json({ data: { ...ticketDto(ticket), messages: messages.map((message) => messageDto(message as SupportMessage & { sender?: User })) } })
+    const isAdmin = req.user!.role === 'admin'
+    res.json({ data: { ...ticketDto(ticket), messages: messages.map((message) => messageDto(message as SupportMessage & { sender?: User }, isAdmin)) } })
   } catch (err) { next(err) }
 })
 
@@ -101,6 +105,11 @@ router.post('/rest/support/tickets', requireAuth, sensitiveActionLimiter, valida
         res.status(404).json({ error: 'Order not found', code: 'NOT_FOUND' })
         return
       }
+    }
+    const openCount = await SupportTicket.count({ where: { userId: req.user!.id, status: ['open', 'pending'] } })
+    if (openCount >= 20) {
+      res.status(409).json({ error: 'Maximum open support tickets reached', code: 'TICKET_LIMIT_REACHED' })
+      return
     }
     const ticket = await sequelize.transaction(async (transaction) => {
       const created = await SupportTicket.create({
@@ -143,6 +152,10 @@ router.post('/rest/support/tickets/:id/messages', requireAuth, sensitiveActionLi
       return
     }
     const senderRole = req.user!.role === 'admin' ? 'admin' : 'customer'
+    if (ticket.status === 'closed' && senderRole !== 'admin') {
+      res.status(409).json({ error: 'This support ticket is closed', code: 'TICKET_CLOSED' })
+      return
+    }
     const message = await sequelize.transaction(async (transaction) => {
       const created = await SupportMessage.create({
         ticketId: ticket.id,
@@ -158,7 +171,7 @@ router.post('/rest/support/tickets/:id/messages', requireAuth, sensitiveActionLi
       }
       return created
     })
-    res.status(201).json({ data: messageDto(message), message: 'Reply sent.' })
+    res.status(201).json({ data: messageDto(message, senderRole === 'admin'), message: 'Reply sent.' })
   } catch (err) { next(err) }
 })
 

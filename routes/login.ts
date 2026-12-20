@@ -1,11 +1,14 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { User } from '../models'
+import { Op } from 'sequelize'
+import { RevokedToken, User } from '../models'
 import { signJwt, verifyPassword } from '../lib/security'
 import { validateBody } from '../middleware/validate'
 import { authLimiter } from '../middleware/rateLimit'
 
 const router = Router()
+
+const DUMMY_PASSWORD_HASH = '$2a$10$CwTycUXWue0Thq9StjUM0uJ8dP4fS1d6V3M0I9A1h0J9E3rB2gC8K'
 
 const loginSchema = z.object({
   email: z.string().trim().email('Valid email is required').max(180).transform((v) => v.toLowerCase()),
@@ -26,6 +29,7 @@ router.post('/rest/user/login', authLimiter, validateBody(loginSchema), async (r
     const user = await User.findOne({ where: { email } })
 
     if (!user) {
+      await verifyPassword(password, DUMMY_PASSWORD_HASH)
       res.status(401).json({ error: 'Invalid email or password', code: 'INVALID_CREDENTIALS' })
       return
     }
@@ -61,7 +65,8 @@ router.post('/rest/user/login', authLimiter, validateBody(loginSchema), async (r
       await user.update({ failedLoginAttempts: 0, lockedUntil: null })
     }
 
-    const { token } = signJwt({ id: user.id, email: user.email, role: user.role })
+    await RevokedToken.destroy({ where: { expiresAt: { [Op.lt]: new Date() } } }).catch(() => undefined)
+    const { token } = signJwt({ id: user.id, email: user.email, role: user.role, tokenVersion: user.tokenVersion })
 
     res.cookie('jwt', token, {
       httpOnly: true,

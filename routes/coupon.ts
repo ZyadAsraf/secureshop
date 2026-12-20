@@ -64,6 +64,7 @@ router.post(
 
 router.get('/rest/basket/coupon', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const summary = await buildBasketSummary(req.user!.id)
     res.json({ data: summary.appliedCoupon })
   } catch (err) {
@@ -71,7 +72,7 @@ router.get('/rest/basket/coupon', requireAuth, async (req, res, next) => {
   }
 })
 
-router.delete('/rest/basket/coupon', requireAuth, async (req, res, next) => {
+router.delete('/rest/basket/coupon', requireAuth, sensitiveActionLimiter, async (req, res, next) => {
   try {
     const basket = await Basket.findOne({ where: { userId: req.user!.id } })
     if (basket) {

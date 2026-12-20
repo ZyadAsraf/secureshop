@@ -29,9 +29,22 @@ export function csrfProtection (req: Request, res: Response, next: NextFunction)
 
   const allowedOrigin = process.env.CORS_ORIGIN || 'http://localhost:3000'
   const origin = req.headers.origin
-  if (typeof origin === 'string' && origin !== allowedOrigin) {
-    res.status(403).json({ error: 'Invalid request origin', code: 'CSRF_ORIGIN_MISMATCH' })
-    return
+  if (typeof origin === 'string') {
+    if (origin !== allowedOrigin) {
+      res.status(403).json({ error: 'Invalid request origin', code: 'CSRF_ORIGIN_MISMATCH' })
+      return
+    }
+  } else if (typeof req.headers.referer === 'string') {
+    try {
+      const refererOrigin = new URL(req.headers.referer).origin
+      if (refererOrigin !== allowedOrigin) {
+        res.status(403).json({ error: 'Invalid request origin', code: 'CSRF_ORIGIN_MISMATCH' })
+        return
+      }
+    } catch {
+      res.status(403).json({ error: 'Invalid request origin', code: 'CSRF_ORIGIN_MISMATCH' })
+      return
+    }
   }
 
   const cookieToken = req.cookies?.csrf_token

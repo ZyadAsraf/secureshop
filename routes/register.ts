@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { Basket, EmailConfirmationToken, User, Wallet, sequelize } from '../models'
-import { generateRandomToken, hashPassword, sanitizePlainText, sha256 } from '../lib/security'
+import { generateRandomToken, hashPassword, sanitizePlainText, sha256, shouldExposeDevTokens } from '../lib/security'
 import { validateBody, validateQuery } from '../middleware/validate'
 import { sensitiveActionLimiter } from '../middleware/rateLimit'
 
@@ -81,7 +81,7 @@ router.post('/rest/user/register', sensitiveActionLimiter, validateBody(register
       message: 'Account created. Please confirm your email before logging in.',
       userId: user.id
     }
-    if (process.env.DEV_MAIL_MODE === 'console' && process.env.NODE_ENV !== 'production') {
+    if (shouldExposeDevTokens()) {
       payload.devVerificationToken = rawToken
     }
     res.status(201).json(payload)
@@ -107,7 +107,7 @@ async function handleVerifyToken (rawToken: string): Promise<{ status: number, b
 /**
  * E02: GET /rest/user/verify-email & POST /rest/user/verify-email
  */
-router.get('/rest/user/verify-email', validateQuery(verifyQuerySchema), async (req, res, next) => {
+router.get('/rest/user/verify-email', sensitiveActionLimiter, validateQuery(verifyQuerySchema), async (req, res, next) => {
   try {
     const { token } = req.query as unknown as z.infer<typeof verifyQuerySchema>
     const result = await handleVerifyToken(token)
@@ -117,7 +117,7 @@ router.get('/rest/user/verify-email', validateQuery(verifyQuerySchema), async (r
   }
 })
 
-router.post('/rest/user/verify-email', validateBody(verifyBodySchema), async (req, res, next) => {
+router.post('/rest/user/verify-email', sensitiveActionLimiter, validateBody(verifyBodySchema), async (req, res, next) => {
   try {
     const { token } = req.body as z.infer<typeof verifyBodySchema>
     const result = await handleVerifyToken(token)

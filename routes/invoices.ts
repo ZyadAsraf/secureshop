@@ -9,6 +9,7 @@ const orderIdSchema = z.object({ id: z.coerce.number().int().positive() }).stric
 
 router.get('/rest/orders/:id/invoice', requireAuth, validateParams(orderIdSchema), async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const { id } = req.params as unknown as z.infer<typeof orderIdSchema>
     const order = await Order.findByPk(id, {
       include: [

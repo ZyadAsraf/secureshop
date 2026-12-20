@@ -8,8 +8,21 @@ export interface JwtUserPayload {
   email: string
   role: 'customer' | 'admin'
   jti: string
+  tv?: number
   iat?: number
   exp?: number
+}
+
+/**
+ * Only return out-of-band tokens (email verification, password reset, newsletter coupon)
+ * in JSON responses during automated tests or explicit local opt-in outside production.
+ */
+export function shouldExposeDevTokens (): boolean {
+  return (
+    process.env.DEV_MAIL_MODE === 'console' &&
+    (process.env.NODE_ENV === 'test' ||
+      (process.env.NODE_ENV !== 'production' && process.env.EXPOSE_DEV_TOKENS === 'true'))
+  )
 }
 
 const BCRYPT_ROUNDS = process.env.NODE_ENV === 'test' ? 8 : 12
@@ -41,7 +54,7 @@ export async function verifyPassword (plainPassword: string, passwordHash: strin
 /**
  * Sign a short-lived HS256 JWT with a unique jti for revocation support.
  */
-export function signJwt (user: { id: number, email: string, role: 'customer' | 'admin' }): {
+export function signJwt (user: { id: number, email: string, role: 'customer' | 'admin', tokenVersion?: number }): {
   token: string
   jti: string
   expiresAt: Date
@@ -53,7 +66,8 @@ export function signJwt (user: { id: number, email: string, role: 'customer' | '
       sub: user.id,
       email: user.email,
       role: user.role,
-      jti
+      jti,
+      tv: user.tokenVersion ?? 0
     },
     getJwtSecret(),
     {
@@ -80,7 +94,8 @@ export function verifyJwt (token: string): JwtUserPayload {
     typeof payload.sub !== 'number' ||
     typeof payload.email !== 'string' ||
     (payload.role !== 'customer' && payload.role !== 'admin') ||
-    typeof payload.jti !== 'string'
+    typeof payload.jti !== 'string' ||
+    (payload.tv !== undefined && (typeof payload.tv !== 'number' || !Number.isInteger(payload.tv) || payload.tv < 0))
   ) {
     throw new Error('Malformed token claims')
   }

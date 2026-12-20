@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { Product, Review } from '../models'
 import { sanitizePlainText } from '../lib/security'
 import { requireAuth } from '../middleware/auth'
+import { sensitiveActionLimiter } from '../middleware/rateLimit'
 import { validateBody, validateParams } from '../middleware/validate'
 
 const router = Router()
@@ -36,6 +37,11 @@ const patchReviewSchema = z.object({
 router.get('/rest/products/:id/reviews', validateParams(productParamsSchema), async (req, res, next) => {
   try {
     const { id } = req.params as unknown as z.infer<typeof productParamsSchema>
+    const product = await Product.findOne({ where: { id, isDeleted: false }, attributes: ['id'] })
+    if (!product) {
+      res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' })
+      return
+    }
     const reviews = await Review.findAll({
       where: { productId: id },
       attributes: ['id', 'productId', 'authorName', 'rating', 'message', 'createdAt'],
@@ -50,6 +56,7 @@ router.get('/rest/products/:id/reviews', validateParams(productParamsSchema), as
 router.post(
   '/rest/products/:id/reviews',
   requireAuth,
+  sensitiveActionLimiter,
   validateParams(productParamsSchema),
   validateBody(createReviewSchema),
   async (req, res, next) => {
@@ -94,6 +101,7 @@ router.post(
 router.patch(
   '/rest/products/:id/reviews/:reviewId',
   requireAuth,
+  sensitiveActionLimiter,
   validateParams(reviewPatchParamsSchema),
   validateBody(patchReviewSchema),
   async (req, res, next) => {
@@ -121,7 +129,15 @@ router.patch(
         updates.message = clean
       }
       await review.update(updates)
-      res.json({ data: review })
+      res.json({
+        data: {
+          id: review.id,
+          productId: review.productId,
+          authorName: review.authorName,
+          rating: review.rating,
+          message: review.message
+        }
+      })
     } catch (err) {
       next(err)
     }

@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { PasswordResetToken, User, sequelize } from '../models'
-import { generateRandomToken, hashPassword, sha256 } from '../lib/security'
+import { generateRandomToken, hashPassword, sha256, shouldExposeDevTokens } from '../lib/security'
 import { validateBody } from '../middleware/validate'
 import { sensitiveActionLimiter } from '../middleware/rateLimit'
 
@@ -44,7 +44,7 @@ router.post('/rest/user/reset-password', sensitiveActionLimiter, validateBody(re
       if (process.env.DEV_MAIL_MODE === 'console' && process.env.NODE_ENV !== 'test') {
         console.log(`[DEV MAIL] Password reset for ${user.email}: token=${rawToken}`)
       }
-      if (process.env.DEV_MAIL_MODE === 'console' && process.env.NODE_ENV !== 'production') {
+      if (shouldExposeDevTokens()) {
         devResetToken = rawToken
       }
     }
@@ -72,10 +72,18 @@ router.post('/rest/user/reset-password/confirm', sensitiveActionLimiter, validat
 
     const passwordHash = await hashPassword(newPassword)
     await sequelize.transaction(async (t) => {
-      await User.update(
-        { passwordHash, failedLoginAttempts: 0, lockedUntil: null },
-        { where: { id: record.userId }, transaction: t }
-      )
+      const user = await User.findByPk(record.userId, { transaction: t })
+      if (user) {
+        await user.update(
+          {
+            passwordHash,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            tokenVersion: (user.tokenVersion ?? 0) + 1
+          },
+          { transaction: t }
+        )
+      }
       await record.update({ usedAt: new Date() }, { transaction: t })
     })
     res.json({ message: 'Password updated successfully.' })

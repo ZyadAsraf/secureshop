@@ -7,7 +7,9 @@ const router = Router()
 
 router.get('/rest/loyalty/summary', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const orders = await Order.findAll({
+      attributes: ['totalPaid'],
       where: {
         userId: req.user!.id,
         // Checkout deducts the wallet before creating a Confirmed order.

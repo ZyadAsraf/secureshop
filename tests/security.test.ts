@@ -7,6 +7,10 @@ process.env.CORS_ORIGIN = 'http://localhost:3000'
 process.env.DEV_MAIL_MODE = 'console'
 process.env.AUTH_RATE_LIMIT_MAX = '5'
 process.env.ACTION_RATE_LIMIT_MAX = '1000'
+process.env.API_RATE_LIMIT_MAX = '5000'
+process.env.CHECKOUT_RATE_LIMIT_MAX = '1000'
+process.env.ADMIN_RATE_LIMIT_MAX = '1000'
+process.env.NEWSLETTER_RATE_LIMIT_MAX = '1000'
 process.env.GIFT_CARD_REDEEM_RATE_LIMIT_MAX = '100'
 
 import test, { after, before } from 'node:test'
@@ -1397,4 +1401,224 @@ test('Step 6: Admin access, atomic audits, safe support and gift-card responses,
   await Quantity.destroy({ where: { productId } })
   await Coupon.destroy({ where: { id: couponId } })
   await Order.update({ status: originalOrderStatus }, { where: { id: order.id } })
+})
+
+test('Step 7: Phase 2 hardening — token revocation, lockout, atomic stock/coupon races, uploads, search escaping, CSRF Referer & admin guards', async () => {
+  const prevAuthLimit = process.env.AUTH_RATE_LIMIT_MAX
+  process.env.AUTH_RATE_LIMIT_MAX = '100'
+  try {
+  await seedDatabase(true)
+  const aliceUser = await User.findOne({ where: { email: 'customer@secureshop.local' } })
+  const bobUser = await User.findOne({ where: { email: 'bob@secureshop.local' } })
+  const adminUser = await User.findOne({ where: { email: 'admin@secureshop.local' } })
+  assert.ok(aliceUser && bobUser && adminUser)
+
+  // 1. Password reset revokes pre-reset JWTs via tokenVersion
+  const resetClient = new TestClient(baseUrl)
+  const reg = await resetClient.request('POST', '/rest/user/register', {
+    json: {
+      email: 'reset.hardening@example.com',
+      password: 'OldPassword#2026!',
+      name: 'Reset Hardening'
+    }
+  })
+  assert.equal(reg.status, 201)
+  assert.equal((await resetClient.request('POST', '/rest/user/verify-email', { json: { token: reg.data.devVerificationToken } })).status, 200)
+  assert.equal((await resetClient.request('POST', '/rest/user/login', { json: { email: 'reset.hardening@example.com', password: 'OldPassword#2026!' } })).status, 200)
+  assert.equal((await resetClient.request('GET', '/rest/user/profile')).status, 200)
+  const resetReq = await resetClient.request('POST', '/rest/user/reset-password', { json: { email: 'reset.hardening@example.com' } })
+  assert.equal(resetReq.status, 200)
+  assert.ok(resetReq.data.devResetToken)
+  const confirmReset = await resetClient.request('POST', '/rest/user/reset-password/confirm', {
+    json: {
+      token: resetReq.data.devResetToken,
+      newPassword: 'NewPassword#2026!'
+    }
+  })
+  assert.equal(confirmReset.status, 200)
+  assert.equal((await resetClient.request('GET', '/rest/user/profile')).status, 401, 'Pre-reset JWT must be rejected on protected endpoints')
+  assert.equal((await resetClient.request('GET', '/rest/user/session')).data.data, null, 'Pre-reset JWT must be cleared on session probe')
+
+  // 2. Account lockout after 5 wrong passwords on an existing account
+  const lockClient = new TestClient(baseUrl)
+  const lockCsrf = await lockClient.ensureCsrf()
+  const lockUser = await User.findOne({ where: { email: 'reset.hardening@example.com' } })
+  assert.ok(lockUser)
+  for (let i = 0; i < 5; i++) {
+    await lockUser.update({ failedLoginAttempts: i, lockedUntil: null })
+    const failed = await lockClient.request('POST', '/rest/user/login', {
+      json: { email: 'reset.hardening@example.com', password: 'WrongPassword#123!' },
+      headers: { 'X-CSRF-Token': lockCsrf }
+    })
+    assert.equal(failed.status, 401)
+  }
+  const lockedAttempt = await lockClient.request('POST', '/rest/user/login', {
+    json: { email: 'reset.hardening@example.com', password: 'NewPassword#2026!' },
+    headers: { 'X-CSRF-Token': lockCsrf }
+  })
+  assert.equal(lockedAttempt.status, 429)
+  assert.equal(lockedAttempt.data.code, 'ACCOUNT_LOCKED')
+
+  // 3. Production mode never leaks devVerificationToken, devResetToken, or couponCode
+  const prevNodeEnv = process.env.NODE_ENV
+  process.env.NODE_ENV = 'production'
+  try {
+    const prodClient = new TestClient(baseUrl)
+    const prodReg = await prodClient.request('POST', '/rest/user/register', {
+      json: {
+        email: 'prod.check@example.com',
+        password: 'ProdPassword#2026!',
+        name: 'Prod Check'
+      }
+    })
+    assert.equal(prodReg.status, 201)
+    assert.equal('devVerificationToken' in prodReg.data, false)
+    const prodReset = await prodClient.request('POST', '/rest/user/reset-password', { json: { email: 'prod.check@example.com' } })
+    assert.equal(prodReset.status, 200)
+    assert.equal('devResetToken' in prodReset.data, false)
+    const prodNews = await prodClient.request('POST', '/rest/newsletter/subscribe', { json: { email: 'prod.news@example.com' } })
+    assert.equal(prodNews.status, 201)
+    assert.equal('couponCode' in prodNews.data, false)
+  } finally {
+    process.env.NODE_ENV = prevNodeEnv
+  }
+
+  // 4. Cross-user concurrent checkout race on 1 remaining stock unit
+  const alice = new TestClient(baseUrl)
+  alice.cookies.set('jwt', signJwt({ id: aliceUser.id, email: aliceUser.email, role: 'customer', tokenVersion: aliceUser.tokenVersion }).token)
+  const bob = new TestClient(baseUrl)
+  bob.cookies.set('jwt', signJwt({ id: bobUser.id, email: bobUser.email, role: 'customer', tokenVersion: bobUser.tokenVersion }).token)
+  const admin = new TestClient(baseUrl)
+  admin.cookies.set('jwt', signJwt({ id: adminUser.id, email: adminUser.email, role: 'admin', tokenVersion: adminUser.tokenVersion }).token)
+
+  const scarceProduct = await Product.create({
+    name: 'Scarce Hardening Item',
+    description: 'Single-unit concurrency test item.',
+    price: 10,
+    category: 'Testing',
+    imageUrl: ''
+  })
+  await Quantity.create({ productId: scarceProduct.id, quantity: 1 })
+  await BasketItem.destroy({ where: { basketId: (await Basket.findOne({ where: { userId: aliceUser.id } }))!.id } })
+  await BasketItem.destroy({ where: { basketId: (await Basket.findOne({ where: { userId: bobUser.id } }))!.id } })
+  assert.equal((await alice.request('POST', '/api/BasketItems', { json: { productId: scarceProduct.id, quantity: 1 } })).status, 201)
+  assert.equal((await bob.request('POST', '/api/BasketItems', { json: { productId: scarceProduct.id, quantity: 1 } })).status, 201)
+  const stockRace = await Promise.all([
+    requestWithCsrf(alice, 'POST', '/rest/checkout', { shippingAddress: '10 Alice Way, Cairo' }),
+    requestWithCsrf(bob, 'POST', '/rest/checkout', { shippingAddress: '20 Bob Way, Giza' })
+  ])
+  assert.equal(stockRace.filter((r) => r.status === 201).length, 1)
+  assert.equal(stockRace.filter((r) => r.status === 409 && r.data.code === 'INSUFFICIENT_STOCK').length, 1)
+  assert.equal((await Quantity.findOne({ where: { productId: scarceProduct.id } }))!.quantity, 0)
+
+  // 5. Cross-user concurrent checkout race on maxUses=1 coupon
+  await Quantity.update({ quantity: 5 }, { where: { productId: scarceProduct.id } })
+  await BasketItem.destroy({ where: { basketId: (await Basket.findOne({ where: { userId: aliceUser.id } }))!.id } })
+  await BasketItem.destroy({ where: { basketId: (await Basket.findOne({ where: { userId: bobUser.id } }))!.id } })
+  const oneShotCoupon = await Coupon.create({
+    code: 'ONESHOT15',
+    discountPercent: 15,
+    maxUses: 1,
+    usedCount: 0,
+    expiresAt: new Date(Date.now() + 86_400_000),
+    isActive: true
+  })
+  assert.equal((await alice.request('POST', '/api/BasketItems', { json: { productId: scarceProduct.id, quantity: 1 } })).status, 201)
+  assert.equal((await bob.request('POST', '/api/BasketItems', { json: { productId: scarceProduct.id, quantity: 1 } })).status, 201)
+  assert.equal((await alice.request('POST', '/rest/basket/coupon', { json: { code: 'ONESHOT15' } })).status, 200)
+  assert.equal((await bob.request('POST', '/rest/basket/coupon', { json: { code: 'ONESHOT15' } })).status, 200)
+  const couponRace = await Promise.all([
+    requestWithCsrf(alice, 'POST', '/rest/checkout', { shippingAddress: '10 Alice Way, Cairo' }),
+    requestWithCsrf(bob, 'POST', '/rest/checkout', { shippingAddress: '20 Bob Way, Giza' })
+  ])
+  assert.equal(couponRace.filter((r) => r.status === 201).length, 1)
+  assert.equal(couponRace.filter((r) => r.status === 409 && r.data.code === 'COUPON_EXHAUSTED').length, 1)
+  assert.equal((await Coupon.findByPk(oneShotCoupon.id))!.usedCount, 1)
+
+  // 6. Upload security: ext/MIME mismatch, >2MB 413, PDF sandbox + attachment, traversal
+  const aliceCsrf = await alice.ensureCsrf()
+  const mismatchedForm = new FormData()
+  mismatchedForm.append('file', new Blob([Buffer.from([0xff, 0xd8, 0xff, 0xe0])], { type: 'image/png' }), 'mismatch.jpg')
+  const mismatchRes = await fetch(`${baseUrl}/rest/file-upload`, {
+    method: 'POST',
+    headers: { Cookie: [...alice.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; '), 'X-CSRF-Token': aliceCsrf },
+    body: mismatchedForm
+  })
+  assert.equal(mismatchRes.status, 400)
+
+  const hugeForm = new FormData()
+  hugeForm.append('file', new Blob([Buffer.alloc(2 * 1024 * 1024 + 10, 0x41)], { type: 'application/pdf' }), 'huge.pdf')
+  const hugeRes = await fetch(`${baseUrl}/rest/file-upload`, {
+    method: 'POST',
+    headers: { Cookie: [...alice.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; '), 'X-CSRF-Token': aliceCsrf },
+    body: hugeForm
+  })
+  assert.equal(hugeRes.status, 413)
+
+  const pdfForm = new FormData()
+  pdfForm.append('file', new Blob([Buffer.from('%PDF-1.4\n%%EOF')], { type: 'application/pdf' }), 'receipt.pdf')
+  const pdfRes = await fetch(`${baseUrl}/rest/file-upload`, {
+    method: 'POST',
+    headers: { Cookie: [...alice.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; '), 'X-CSRF-Token': aliceCsrf },
+    body: pdfForm
+  })
+  assert.equal(pdfRes.status, 201)
+  const pdfData = await pdfRes.json() as { filename: string, url: string }
+  const servedPdf = await fetch(`${baseUrl}${pdfData.url}`)
+  assert.equal(servedPdf.status, 200)
+  assert.ok(servedPdf.headers.get('content-disposition')?.includes('attachment'))
+  assert.ok(servedPdf.headers.get('content-security-policy')?.includes('sandbox'))
+  const uploadedPath = path.resolve(process.cwd(), 'uploads', pdfData.filename)
+  if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath)
+
+  const traversalRes = await fetch(`${baseUrl}/assets/uploads/..%2Fserver.ts`)
+  assert.ok([400, 404].includes(traversalRes.status))
+
+  // 7. Search LIKE wildcard escaping
+  const pctSearch = await alice.request('GET', '/rest/products/search?q=%25')
+  assert.equal(pctSearch.status, 200)
+  assert.equal((pctSearch.data.data as unknown[]).length, 0)
+  const underscoreSearch = await alice.request('GET', '/rest/products/search?q=_')
+  assert.equal(underscoreSearch.status, 200)
+  assert.equal((underscoreSearch.data.data as unknown[]).length, 0)
+
+  // 8. CSRF Referer mismatch when Origin is omitted
+  const badReferer = await fetch(`${baseUrl}/rest/user/profile`, {
+    method: 'PUT',
+    headers: {
+      Cookie: [...alice.cookies.entries()].map(([k, v]) => `${k}=${v}`).join('; '),
+      'X-CSRF-Token': aliceCsrf,
+      'Content-Type': 'application/json',
+      Referer: 'https://evil.example/attack'
+    },
+    body: JSON.stringify({ name: 'Mallory' })
+  })
+  assert.equal(badReferer.status, 403)
+  assert.equal((await badReferer.json() as { code: string }).code, 'CSRF_ORIGIN_MISMATCH')
+
+  // 9. Admin self-unverify blocked & empty/markup-only product PUT rejected
+  assert.equal((await requestWithCsrf(admin, 'PATCH', `/api/admin/users/${adminUser.id}`, { isVerified: false })).status, 400)
+  assert.equal((await requestWithCsrf(admin, 'PUT', `/api/admin/products/${scarceProduct.id}`, {})).status, 400)
+  assert.equal((await requestWithCsrf(admin, 'PUT', `/api/admin/products/${scarceProduct.id}`, { name: '<script>x</script>' })).status, 400)
+
+  // 10. Review PATCH omits userId, BasketItems rejects >99 accumulated qty, and recon paths return 404
+  const reviewCreated = await requestWithCsrf(alice, 'POST', `/rest/products/${scarceProduct.id}/reviews`, { rating: 5, message: 'Great test item.' })
+  assert.equal(reviewCreated.status, 201)
+  const reviewId = (reviewCreated.data.data as { id: number }).id
+  const reviewPatched = await requestWithCsrf(alice, 'PATCH', `/rest/products/${scarceProduct.id}/reviews/${reviewId}`, { message: 'Updated safe review.' })
+  assert.equal(reviewPatched.status, 200)
+  assert.equal('userId' in (reviewPatched.data.data as Record<string, unknown>), false)
+
+  await Quantity.update({ quantity: 200 }, { where: { productId: scarceProduct.id } })
+  const aliceBasket = await Basket.findOne({ where: { userId: aliceUser.id } })
+  await BasketItem.destroy({ where: { basketId: aliceBasket!.id } })
+  assert.equal((await alice.request('POST', '/api/BasketItems', { json: { productId: scarceProduct.id, quantity: 60 } })).status, 201)
+  assert.equal((await alice.request('POST', '/api/BasketItems', { json: { productId: scarceProduct.id, quantity: 50 } })).status, 400)
+
+  for (const reconPath of ['/.env', '/.git', '/swagger', '/graphql', '/debug']) {
+    assert.equal((await fetch(`${baseUrl}${reconPath}`)).status, 404, `Expected ${reconPath} to be blocked`)
+  }
+  } finally {
+    process.env.AUTH_RATE_LIMIT_MAX = prevAuthLimit
+  }
 })

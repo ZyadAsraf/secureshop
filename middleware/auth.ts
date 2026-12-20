@@ -43,6 +43,10 @@ export async function requireAuth (req: Request, res: Response, next: NextFuncti
       res.status(401).json({ error: 'Account inactive or unverified', code: 'UNAUTHORIZED' })
       return
     }
+    if ((payload.tv ?? 0) !== user.tokenVersion) {
+      res.status(401).json({ error: 'Session has been revoked', code: 'TOKEN_REVOKED' })
+      return
+    }
 
     req.user = {
       id: user.id,

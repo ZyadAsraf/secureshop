@@ -6,12 +6,17 @@ import multer from 'multer'
 import { User } from '../models'
 import { validateMagicBytes } from '../lib/security'
 import { requireAuth } from '../middleware/auth'
+import { sensitiveActionLimiter } from '../middleware/rateLimit'
 
 const router = Router()
 
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads')
-const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.pdf'])
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'application/pdf'])
+const ALLOWED_EXT_MIMES: Record<string, string[]> = {
+  '.jpg': ['image/jpeg'],
+  '.jpeg': ['image/jpeg'],
+  '.png': ['image/png'],
+  '.pdf': ['application/pdf']
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -23,7 +28,7 @@ const upload = multer({
  * Enforces extension + MIME + magic-byte validation (CWE-434), rejects XML/XXE (CWE-611)
  * and SVG XSS, uses UUID filenames, and confines paths via path.resolve() (CWE-22).
  */
-router.post('/rest/file-upload', requireAuth, upload.single('file'), async (req, res, next) => {
+router.post('/rest/file-upload', requireAuth, sensitiveActionLimiter, upload.single('file'), async (req, res, next) => {
   try {
     const file = req.file
     if (!file) {
@@ -32,7 +37,8 @@ router.post('/rest/file-upload', requireAuth, upload.single('file'), async (req,
     }
 
     const ext = path.extname(file.originalname).toLowerCase()
-    if (!ALLOWED_EXTENSIONS.has(ext) || !ALLOWED_MIME_TYPES.has(file.mimetype)) {
+    const allowedMimes = ALLOWED_EXT_MIMES[ext]
+    if (!allowedMimes || !allowedMimes.includes(file.mimetype)) {
       res.status(400).json({
         error: 'Unsupported file type. Allowed formats: .jpg, .jpeg, .png, .pdf',
         code: 'UNSUPPORTED_FILE_TYPE'
@@ -84,6 +90,11 @@ router.get('/assets/uploads/:filename', async (req, res, next) => {
     if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
       res.status(400).json({ error: 'Invalid path', code: 'INVALID_PATH' })
       return
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox")
+    if (rawName.toLowerCase().endsWith('.pdf')) {
+      res.setHeader('Content-Disposition', `attachment; filename="${rawName}"`)
     }
     res.sendFile(resolved, (err) => {
       if (err) {

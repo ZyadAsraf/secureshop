@@ -1,8 +1,9 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { Op } from 'sequelize'
+import { Op, UniqueConstraintError } from 'sequelize'
 import { Product, Quantity, WishlistItem } from '../models'
 import { requireAuth } from '../middleware/auth'
+import { sensitiveActionLimiter } from '../middleware/rateLimit'
 import { validateBody, validateParams } from '../middleware/validate'
 
 const router = Router()
@@ -17,6 +18,7 @@ const productParamSchema = z.object({
 
 router.get('/rest/wishlist', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const items = await WishlistItem.findAll({
       where: { userId: req.user!.id },
       include: [{
@@ -43,7 +45,7 @@ router.get('/rest/wishlist', requireAuth, async (req, res, next) => {
   } catch (err) { next(err) }
 })
 
-router.post('/rest/wishlist', requireAuth, validateBody(productBodySchema), async (req, res, next) => {
+router.post('/rest/wishlist', requireAuth, sensitiveActionLimiter, validateBody(productBodySchema), async (req, res, next) => {
   try {
     const { productId } = req.body as z.infer<typeof productBodySchema>
     const product = await Product.findOne({ where: { id: productId, isDeleted: false } })
@@ -51,14 +53,26 @@ router.post('/rest/wishlist', requireAuth, validateBody(productBodySchema), asyn
       res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' })
       return
     }
-    const [item, created] = await WishlistItem.findOrCreate({
-      where: { userId: req.user!.id, productId }
-    })
-    res.status(created ? 201 : 200).json({ data: item, message: created ? 'Added to wishlist.' : 'Already in your wishlist.' })
+    let item: WishlistItem
+    let created = false
+    try {
+      [item, created] = await WishlistItem.findOrCreate({
+        where: { userId: req.user!.id, productId }
+      })
+    } catch (err) {
+      if (err instanceof UniqueConstraintError) {
+        const existing = await WishlistItem.findOne({ where: { userId: req.user!.id, productId } })
+        if (!existing) throw err
+        item = existing
+      } else {
+        throw err
+      }
+    }
+    res.status(created ? 201 : 200).json({ data: { id: item.id, productId: item.productId }, message: created ? 'Added to wishlist.' : 'Already in your wishlist.' })
   } catch (err) { next(err) }
 })
 
-router.delete('/rest/wishlist/:productId', requireAuth, validateParams(productParamSchema), async (req, res, next) => {
+router.delete('/rest/wishlist/:productId', requireAuth, sensitiveActionLimiter, validateParams(productParamSchema), async (req, res, next) => {
   try {
     const { productId } = req.params as unknown as z.infer<typeof productParamSchema>
     const removed = await WishlistItem.destroy({

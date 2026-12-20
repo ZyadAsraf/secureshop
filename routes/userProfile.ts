@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { RevokedToken, User, Wallet } from '../models'
 import { sanitizePlainText, verifyJwt } from '../lib/security'
 import { requireAuth } from '../middleware/auth'
+import { sensitiveActionLimiter } from '../middleware/rateLimit'
 import { validateBody } from '../middleware/validate'
 
 const router = Router()
@@ -31,7 +32,8 @@ router.get('/rest/user/session', async (req, res, next) => {
 
     const revoked = await RevokedToken.findByPk(payload.jti)
     const user = revoked ? null : await User.findByPk(payload.sub)
-    if (!user || !user.isActive || !user.isVerified) {
+    if (!user || !user.isActive || !user.isVerified || (payload.tv ?? 0) !== user.tokenVersion) {
+      res.clearCookie('jwt', { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/' })
       res.json({ data: null })
       return
     }
@@ -58,6 +60,7 @@ router.get('/rest/user/session', async (req, res, next) => {
  */
 router.get('/rest/user/profile', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const user = await User.findByPk(req.user!.id)
     const wallet = await Wallet.findOne({ where: { userId: req.user!.id } })
     if (!user) {
@@ -80,7 +83,7 @@ router.get('/rest/user/profile', requireAuth, async (req, res, next) => {
   }
 })
 
-router.put('/rest/user/profile', requireAuth, validateBody(updateProfileSchema), async (req, res, next) => {
+router.put('/rest/user/profile', requireAuth, sensitiveActionLimiter, validateBody(updateProfileSchema), async (req, res, next) => {
   try {
     const { name } = req.body as z.infer<typeof updateProfileSchema>
     const cleanName = sanitizePlainText(name)

@@ -1,7 +1,7 @@
 import { Router } from 'express'
-import { Op } from 'sequelize'
+import { Op, QueryTypes } from 'sequelize'
 import { z } from 'zod'
-import { Product, Quantity, Review } from '../models'
+import { Product, Quantity, Review, sequelize } from '../models'
 import { escapeLikePattern } from '../lib/security'
 import { validateParams, validateQuery } from '../middleware/validate'
 
@@ -64,7 +64,10 @@ router.get('/api/Products/:id', validateParams(productIdSchema), async (req, res
     const { id } = req.params as unknown as z.infer<typeof productIdSchema>
     const product = await Product.findOne({
       where: { id, isDeleted: false },
-      include: [{ model: Quantity, as: 'stock', attributes: ['quantity'] }]
+      include: [
+        { model: Quantity, as: 'stock', attributes: ['quantity'] },
+        { model: Review, as: 'reviews', attributes: ['rating'] }
+      ]
     })
     if (!product) {
       res.status(404).json({ error: 'Product not found', code: 'NOT_FOUND' })
@@ -98,13 +101,19 @@ router.get('/rest/products/search', validateQuery(searchQuerySchema), async (req
 
     const trimmedQ = q.trim()
     if (trimmedQ) {
-      const pattern = `%${escapeLikePattern(trimmedQ)}%`
-      Object.assign(where, {
-        [Op.or]: [
-          { name: { [Op.like]: pattern } },
-          { description: { [Op.like]: pattern } }
-        ]
-      })
+      const pattern = `%${escapeLikePattern(trimmedQ.toLowerCase())}%`
+      const matched = await sequelize.query<{ id: number }>(
+        "SELECT id FROM Products WHERE isDeleted = 0 AND (LOWER(name) LIKE :pattern ESCAPE '\\' OR LOWER(description) LIKE :pattern ESCAPE '\\')",
+        {
+          replacements: { pattern },
+          type: QueryTypes.SELECT
+        }
+      )
+      if (matched.length === 0) {
+        res.json({ data: [] })
+        return
+      }
+      where.id = { [Op.in]: matched.map((row) => row.id) }
     }
 
     const trimmedCat = category.trim()
@@ -112,14 +121,15 @@ router.get('/rest/products/search', validateQuery(searchQuerySchema), async (req
       where.category = trimmedCat
     }
 
+    const requireInStock = inStock !== undefined || sort === 'in-stock'
     const products = await Product.findAll({
       where,
       include: [{
         model: Quantity,
         as: 'stock',
         attributes: ['quantity'],
-        ...(inStock !== undefined
-          ? { where: { quantity: inStock === 'true' ? { [Op.gt]: 0 } : { [Op.lte]: 0 } }, required: true }
+        ...(requireInStock
+          ? { where: { quantity: inStock === 'false' ? { [Op.lte]: 0 } : { [Op.gt]: 0 } }, required: true }
           : {})
       }, { model: Review, as: 'reviews', attributes: ['rating'] }],
       order: sort === 'price-asc'
@@ -128,7 +138,8 @@ router.get('/rest/products/search', validateQuery(searchQuerySchema), async (req
           ? [['price', 'DESC'], ['id', 'ASC']]
           : sort === 'newest'
             ? [['createdAt', 'DESC'], ['id', 'DESC']]
-            : [['id', 'ASC']]
+            : [['id', 'ASC']],
+      limit: 200
     })
     res.json({ data: products.map((p) => serializeProduct(p as Product & { stock?: Quantity })) })
   } catch (err) {

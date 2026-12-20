@@ -4,13 +4,14 @@ import { z } from 'zod'
 import { AuditLog, Coupon, GiftCard, Order, Product, Quantity, SupportMessage, SupportTicket, User, sequelize } from '../models'
 import { sanitizePlainText } from '../lib/security'
 import { requireAuth } from '../middleware/auth'
+import { adminLimiter } from '../middleware/rateLimit'
 import { requireRole } from '../middleware/rbac'
 import { validateBody, validateParams } from '../middleware/validate'
 
 const router = Router()
 
 // All /api/admin/* endpoints require authentication + server-side admin RBAC (CWE-862)
-router.use('/api/admin', requireAuth, requireRole('admin'))
+router.use('/api/admin', requireAuth, requireRole('admin'), adminLimiter)
 
 async function writeAuditLog (actorUserId: number, action: string, targetType: string, targetId: number | null, summary: string, transaction?: import('sequelize').Transaction): Promise<void> {
   await AuditLog.create({ actorUserId, action, targetType, targetId, summary: sanitizePlainText(summary) }, { transaction })
@@ -42,7 +43,9 @@ const updateProductSchema = z.object({
   price: z.number().positive('Price must be positive').max(100000).optional(),
   category: z.string().trim().min(2).max(60).optional(),
   stock: z.number().int().min(0).max(100000).optional()
-}).strict()
+}).strict().refine((v) => Object.keys(v).length > 0, {
+  message: 'At least one field must be provided'
+})
 
 const createCouponSchema = z.object({
   code: z.string().trim().min(4).max(32).regex(/^[A-Za-z0-9-]+$/, 'Alphanumeric and hyphens only').transform((v) => v.toUpperCase()),
@@ -88,12 +91,16 @@ router.patch('/api/admin/users/:id', validateParams(idParamSchema), validateBody
       res.status(404).json({ error: 'User not found', code: 'NOT_FOUND' })
       return
     }
-    if (user.id === req.user!.id && (body.role === 'customer' || body.isActive === false)) {
-      res.status(400).json({ error: 'Cannot demote or deactivate your own active admin session', code: 'SELF_MODIFICATION_BLOCKED' })
+    if (user.id === req.user!.id && (body.role === 'customer' || body.isActive === false || body.isVerified === false)) {
+      res.status(400).json({ error: 'Cannot demote, deactivate, or unverify your own active admin session', code: 'SELF_MODIFICATION_BLOCKED' })
       return
     }
+    const shouldBumpTokenVersion = body.role !== undefined || body.isActive === false || body.isVerified === false
     await sequelize.transaction(async (transaction) => {
-      await user.update(body, { transaction })
+      await user.update(
+        shouldBumpTokenVersion ? { ...body, tokenVersion: (user.tokenVersion ?? 0) + 1 } : body,
+        { transaction }
+      )
       await writeAuditLog(req.user!.id, 'user.updated', 'User', user.id, `Updated account ${user.id}`, transaction)
     })
     res.json({
@@ -208,12 +215,34 @@ router.put('/api/admin/products/:id', validateParams(idParamSchema), validateBod
       return
     }
 
+    const updates: Record<string, unknown> = {}
+    if (body.name !== undefined) {
+      const cleanName = sanitizePlainText(body.name)
+      if (cleanName.length < 2) {
+        res.status(400).json({ error: 'Product name cannot be empty after sanitization', code: 'VALIDATION_ERROR' })
+        return
+      }
+      updates.name = cleanName
+    }
+    if (body.description !== undefined) {
+      const cleanDesc = sanitizePlainText(body.description)
+      if (cleanDesc.length < 4) {
+        res.status(400).json({ error: 'Product description cannot be empty after sanitization', code: 'VALIDATION_ERROR' })
+        return
+      }
+      updates.description = cleanDesc
+    }
+    if (body.category !== undefined) {
+      const cleanCat = sanitizePlainText(body.category)
+      if (cleanCat.length < 2) {
+        res.status(400).json({ error: 'Product category cannot be empty after sanitization', code: 'VALIDATION_ERROR' })
+        return
+      }
+      updates.category = cleanCat
+    }
+    if (body.price !== undefined) updates.price = Number(body.price.toFixed(2))
+
     await sequelize.transaction(async (t) => {
-      const updates: Record<string, unknown> = {}
-      if (body.name !== undefined) updates.name = sanitizePlainText(body.name)
-      if (body.description !== undefined) updates.description = sanitizePlainText(body.description)
-      if (body.category !== undefined) updates.category = sanitizePlainText(body.category)
-      if (body.price !== undefined) updates.price = Number(body.price.toFixed(2))
       if (Object.keys(updates).length > 0) {
         await product.update(updates, { transaction: t })
       }

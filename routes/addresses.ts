@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { Op } from 'sequelize'
 import { ShippingAddress, sequelize } from '../models'
 import { requireAuth } from '../middleware/auth'
+import { sensitiveActionLimiter } from '../middleware/rateLimit'
 import { validateBody, validateParams } from '../middleware/validate'
 import { sanitizePlainText } from '../lib/security'
 
@@ -56,15 +57,17 @@ function addressHasRequiredText (address: ReturnType<typeof sanitizeAddress>): b
 
 router.get('/rest/addresses', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const addresses = await ShippingAddress.findAll({
       where: { userId: req.user!.id },
+      attributes: ['id', 'label', 'recipientName', 'streetLine', 'city', 'postalCode', 'country', 'isDefault'],
       order: [['isDefault', 'DESC'], ['id', 'ASC']]
     })
     res.json({ data: addresses })
   } catch (err) { next(err) }
 })
 
-router.post('/rest/addresses', requireAuth, validateBody(addressBodySchema), async (req, res, next) => {
+router.post('/rest/addresses', requireAuth, sensitiveActionLimiter, validateBody(addressBodySchema), async (req, res, next) => {
   try {
     const body = sanitizeAddress(req.body as z.infer<typeof addressBodySchema>)
     if (!addressHasRequiredText(body)) {
@@ -96,7 +99,7 @@ router.post('/rest/addresses', requireAuth, validateBody(addressBodySchema), asy
   }
 })
 
-router.put('/rest/addresses/:id', requireAuth, validateParams(addressIdSchema), validateBody(addressBodySchema), async (req, res, next) => {
+router.put('/rest/addresses/:id', requireAuth, sensitiveActionLimiter, validateParams(addressIdSchema), validateBody(addressBodySchema), async (req, res, next) => {
   try {
     const { id } = req.params as unknown as z.infer<typeof addressIdSchema>
     const body = sanitizeAddress(req.body as z.infer<typeof addressBodySchema>)
@@ -148,7 +151,7 @@ router.put('/rest/addresses/:id', requireAuth, validateParams(addressIdSchema), 
   }
 })
 
-router.delete('/rest/addresses/:id', requireAuth, validateParams(addressIdSchema), async (req, res, next) => {
+router.delete('/rest/addresses/:id', requireAuth, sensitiveActionLimiter, validateParams(addressIdSchema), async (req, res, next) => {
   try {
     const { id } = req.params as unknown as z.infer<typeof addressIdSchema>
     const address = await ShippingAddress.findByPk(id)

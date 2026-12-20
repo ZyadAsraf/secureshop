@@ -5,21 +5,22 @@ import { QueryTypes, Transaction, UniqueConstraintError, Op } from 'sequelize'
 import { z } from 'zod'
 import { GiftCard, Wallet, sequelize } from '../models'
 import { requireAuth } from '../middleware/auth'
+import { sensitiveActionLimiter } from '../middleware/rateLimit'
 import { validateBody } from '../middleware/validate'
 
 const router = Router()
 const denominations = { TWENTY_FIVE: 25, FIFTY: 50, ONE_HUNDRED: 100 } as const
 const purchaseSchema = z.object({ denomination: z.nativeEnum(denominations) }).strict()
 const redeemSchema = z.object({
-  code: z.string().transform((value) => value.replace(/\s+/g, '').toUpperCase()).pipe(z.string().regex(/^GC-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/, 'Gift card code format is invalid'))
+  code: z.string().max(64).transform((value) => value.replace(/\s+/g, '').toUpperCase()).pipe(z.string().regex(/^GC-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/, 'Gift card code format is invalid'))
 }).strict()
 const giftCardCodeAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const GENERIC_REDEEM_ERROR = 'Gift card code is invalid or unavailable'
 const MAX_CODE_ATTEMPTS = 5
 const giftCardRedeemLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: Number(process.env.GIFT_CARD_REDEEM_RATE_LIMIT_MAX || 30),
-  keyGenerator: (req) => req.user ? `user:${req.user.id}` : req.ip || 'unknown',
+  limit: () => Number(process.env.GIFT_CARD_REDEEM_RATE_LIMIT_MAX || 15),
+  keyGenerator: (req) => `${req.ip || 'unknown'}:${req.user ? `user:${req.user.id}` : 'anon'}`,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many gift card redemption attempts. Please try again later.', code: 'RATE_LIMITED' }
@@ -60,6 +61,7 @@ function giftCardDto (card: GiftCard) {
 
 router.get('/rest/gift-cards', requireAuth, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'no-store')
     const cards = await GiftCard.findAll({
       where: {
         [Op.or]: [
@@ -68,13 +70,14 @@ router.get('/rest/gift-cards', requireAuth, async (req, res, next) => {
         ]
       },
       attributes: ['id', 'code', 'amount', 'status', 'purchasedAt', 'redeemedAt', 'expiresAt'],
-      order: [['purchasedAt', 'DESC']]
+      order: [['purchasedAt', 'DESC']],
+      limit: 200
     })
     res.json({ data: cards.map(giftCardDto) })
   } catch (error) { next(error) }
 })
 
-router.post('/rest/gift-cards/purchase', requireAuth, validateBody(purchaseSchema), async (req, res, next) => {
+router.post('/rest/gift-cards/purchase', requireAuth, sensitiveActionLimiter, validateBody(purchaseSchema), async (req, res, next) => {
   try {
     const denomination = req.body.denomination as number
     const result = await sequelize.transaction({ type: Transaction.TYPES.IMMEDIATE }, async (transaction) => {

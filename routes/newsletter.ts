@@ -1,9 +1,9 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import { Coupon, NewsletterSubscription, sequelize } from '../models'
-import { generateCouponCode } from '../lib/security'
+import { generateCouponCode, shouldExposeDevTokens } from '../lib/security'
 import { validateBody } from '../middleware/validate'
-import { sensitiveActionLimiter } from '../middleware/rateLimit'
+import { newsletterLimiter } from '../middleware/rateLimit'
 
 const router = Router()
 
@@ -16,7 +16,7 @@ const subscribeSchema = z.object({
  * Prevents duplicate coupon farming via unique normalized email and issues
  * a single-use CSPRNG 15% coupon code (CWE-330 / CWE-840).
  */
-router.post('/rest/newsletter/subscribe', sensitiveActionLimiter, validateBody(subscribeSchema), async (req, res, next) => {
+router.post('/rest/newsletter/subscribe', newsletterLimiter, validateBody(subscribeSchema), async (req, res, next) => {
   try {
     const { email } = req.body as z.infer<typeof subscribeSchema>
     const existing = await NewsletterSubscription.findOne({ where: { email } })
@@ -56,7 +56,7 @@ router.post('/rest/newsletter/subscribe', sensitiveActionLimiter, validateBody(s
     const payload: Record<string, unknown> = {
       message: 'Subscribed to newsletter! Your single-use 15% welcome coupon has been issued.'
     }
-    if (process.env.DEV_MAIL_MODE === 'console' && process.env.NODE_ENV !== 'production') {
+    if (shouldExposeDevTokens()) {
       payload.couponCode = code
       payload.discountPercent = 15
     }
