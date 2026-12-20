@@ -11,6 +11,7 @@ process.env.API_RATE_LIMIT_MAX = '5000'
 process.env.CHECKOUT_RATE_LIMIT_MAX = '1000'
 process.env.ADMIN_RATE_LIMIT_MAX = '1000'
 process.env.NEWSLETTER_RATE_LIMIT_MAX = '1000'
+process.env.RMA_RATE_LIMIT_MAX = '1000'
 process.env.GIFT_CARD_REDEEM_RATE_LIMIT_MAX = '100'
 
 import test, { after, before } from 'node:test'
@@ -20,7 +21,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { createApp } from '../server'
 import { seedDatabase } from '../scripts/seed'
-import { AuditLog, Basket, BasketItem, Coupon, GiftCard, Notification, Order, OrderItem, Product, Quantity, SupportMessage, SupportTicket, User, Wallet, sequelize } from '../models'
+import { AuditLog, Basket, BasketItem, Coupon, GiftCard, Notification, Order, OrderItem, OrderSettlementState, Product, Quantity, ReturnItem, ReturnRequest, SupportMessage, SupportTicket, User, Wallet, sequelize } from '../models'
 import { signJwt } from '../lib/security'
 
 class TestClient {
@@ -900,16 +901,6 @@ test('Step 4: Invoice and returns access, validation, and no-settlement contract
   assert.equal((await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance, walletBeforeUnauthorized)
   assert.equal((await Order.findByPk(aliceOrder.id))!.status, statusBeforeUnauthorized)
 
-  const beforeValidPost = await databaseTableCounts()
-  const walletBeforeValid = (await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance
-  const statusBeforeValid = (await Order.findByPk(aliceOrder.id))!.status
-  const request = await requestWithCsrf(alice, 'POST', `/rest/orders/${aliceOrder.id}/returns`, validPayload)
-  assert.equal(request.status, 501)
-  assert.equal(request.data.code, 'NOT_IMPLEMENTED')
-  assert.deepEqual(await databaseTableCounts(), beforeValidPost)
-  assert.equal((await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance, walletBeforeValid)
-  assert.equal((await Order.findByPk(aliceOrder.id))!.status, statusBeforeValid)
-
   // Each strict-schema violation is sent with CSRF and rejected by route validation.
   const invalidBodies: Array<[string, unknown]> = [
     ['unknown extra field', { ...validPayload, refundAmount: 999 }],
@@ -939,6 +930,91 @@ test('Step 4: Invoice and returns access, validation, and no-settlement contract
     settlementMethod: 'store_credit'
   })
   assert.equal(excessiveQuantity.status, 400)
+
+  // Valid non-discounted full return persists history, credits wallet once, and blocks duplicates.
+  const aliceStockBefore = (await Quantity.findOne({ where: { productId: aliceItem.productId } }))!.quantity
+  const walletBeforeReturn = (await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance
+  const notificationCountBefore = await Notification.count({ where: { userId: aliceUser!.id } })
+  const validReturn = await requestWithCsrf(alice, 'POST', `/rest/orders/${aliceOrder.id}/returns`, validPayload)
+  assert.equal(validReturn.status, 200)
+  const returnData = validReturn.data.data as {
+    returnRequest: { id: number, rmaNumber: string, status: string }
+    creditMemo: { baseRefund: number, discountOffsetApplied: number, creditedAmount: number }
+    loyaltyAdjustment: { bonusAmount: number }
+    settlementSummary: { orderStatus: string, totalPaid: number, totalRefunded: number, walletBalance: number }
+  }
+  assert.equal(returnData.returnRequest.status, 'Processed')
+  assert.equal(returnData.creditMemo.baseRefund, aliceOrder.totalPaid)
+  assert.equal(returnData.creditMemo.discountOffsetApplied, 0)
+  assert.equal(returnData.creditMemo.creditedAmount, aliceOrder.totalPaid)
+  assert.equal(returnData.loyaltyAdjustment.bonusAmount, 0)
+  assert.equal(returnData.settlementSummary.orderStatus, 'Fully Returned')
+  assert.equal(returnData.settlementSummary.totalRefunded, aliceOrder.totalPaid)
+  assert.equal((await Wallet.findOne({ where: { userId: aliceUser!.id } }))!.balance, Number((walletBeforeReturn + aliceOrder.totalPaid).toFixed(2)))
+  assert.equal((await Quantity.findOne({ where: { productId: aliceItem.productId } }))!.quantity, aliceStockBefore + aliceItem.quantity)
+
+  const persistedHistory = await alice.request('GET', `/rest/orders/${aliceOrder.id}/returns`)
+  assert.equal(persistedHistory.status, 200)
+  assert.equal((persistedHistory.data.data as Array<{ rmaNumber: string }>).length, 1)
+  assert.equal((persistedHistory.data.data as Array<{ rmaNumber: string }>)[0].rmaNumber, returnData.returnRequest.rmaNumber)
+
+  const duplicateReturn = await requestWithCsrf(alice, 'POST', `/rest/orders/${aliceOrder.id}/returns`, validPayload)
+  assert.equal(duplicateReturn.status, 409)
+  assert.equal(duplicateReturn.data.code, 'ORDER_NOT_RETURNABLE')
+
+  // Concurrent full returns on a fresh order must credit the wallet exactly once.
+  const raceOrder = await Order.create({
+    orderNumber: `ORD-RMA-RACE-${Date.now().toString().slice(-6)}`,
+    userId: bobUser!.id,
+    subtotal: 20,
+    discountAmount: 0,
+    totalPaid: 20,
+    couponId: null,
+    shippingAddress: '22 Nile Corniche, Giza, Egypt',
+    status: 'Confirmed'
+  })
+  const raceItem = await OrderItem.create({
+    orderId: raceOrder.id,
+    productId: bobItem.productId,
+    productName: bobItem.productName,
+    unitPriceAtPurchase: 20,
+    quantity: 1
+  })
+  const bobWalletBeforeRace = (await Wallet.findOne({ where: { userId: bobUser!.id } }))!.balance
+  const bobStockBeforeRace = (await Quantity.findOne({ where: { productId: bobItem.productId } }))!.quantity
+  const bobNotifsBeforeRace = await Notification.count({ where: { userId: bobUser!.id } })
+  const racePayload = {
+    items: [{ orderItemId: raceItem.id, quantity: 1, reason: 'no_longer_needed' }],
+    settlementMethod: 'original_wallet'
+  }
+  const raceResults = await Promise.all([
+    requestWithCsrf(bob, 'POST', `/rest/orders/${raceOrder.id}/returns`, racePayload),
+    requestWithCsrf(bob, 'POST', `/rest/orders/${raceOrder.id}/returns`, racePayload)
+  ])
+  assert.equal(raceResults.filter((r) => r.status === 200).length, 1)
+  assert.equal(raceResults.filter((r) => r.status === 409).length, 1)
+  assert.equal((await Wallet.findOne({ where: { userId: bobUser!.id } }))!.balance, Number((bobWalletBeforeRace + 20).toFixed(2)))
+
+  // Restore seeded state so subsequent tests remain isolated.
+  const raceRequests = await ReturnRequest.findAll({ where: { orderId: raceOrder.id } })
+  await ReturnItem.destroy({ where: { returnRequestId: [returnData.returnRequest.id, ...raceRequests.map((r) => r.id)] } })
+  await ReturnRequest.destroy({ where: { orderId: [aliceOrder.id, raceOrder.id] } })
+  await OrderSettlementState.destroy({ where: { orderId: [aliceOrder.id, raceOrder.id] } })
+  await OrderItem.destroy({ where: { id: raceItem.id } })
+  await Order.destroy({ where: { id: raceOrder.id } })
+  await Order.update({ status: statusBeforeUnauthorized }, { where: { id: aliceOrder.id } })
+  await Wallet.update({ balance: walletBeforeReturn }, { where: { userId: aliceUser!.id } })
+  await Wallet.update({ balance: bobWalletBeforeRace }, { where: { userId: bobUser!.id } })
+  await Quantity.update({ quantity: aliceStockBefore }, { where: { productId: aliceItem.productId } })
+  await Quantity.update({ quantity: bobStockBeforeRace }, { where: { productId: bobItem.productId } })
+  const aliceNotifsAfter = await Notification.findAll({ where: { userId: aliceUser!.id }, order: [['id', 'ASC']] })
+  if (aliceNotifsAfter.length > notificationCountBefore) {
+    await Notification.destroy({ where: { id: aliceNotifsAfter.slice(notificationCountBefore).map((n) => n.id) } })
+  }
+  const bobNotifsAfter = await Notification.findAll({ where: { userId: bobUser!.id }, order: [['id', 'ASC']] })
+  if (bobNotifsAfter.length > bobNotifsBeforeRace) {
+    await Notification.destroy({ where: { id: bobNotifsAfter.slice(bobNotifsBeforeRace).map((n) => n.id) } })
+  }
 })
 
 test('Step 5: Gift card purchase, redemption atomicity, generic errors, and ownership', async () => {

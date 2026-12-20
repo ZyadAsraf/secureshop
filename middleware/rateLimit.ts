@@ -48,3 +48,11 @@ export const newsletterLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many newsletter subscription attempts. Please try again later.', code: 'RATE_LIMITED' }
 })
+
+export const rmaLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: () => Number(process.env.RMA_RATE_LIMIT_MAX || 60),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many return requests. Please try again later.', code: 'RATE_LIMITED' }
+})

@@ -500,6 +500,109 @@ AuditLog.init(
   { sequelize, modelName: 'AuditLog', tableName: 'AuditLogs', indexes: [{ fields: ['createdAt'] }, { fields: ['actorUserId', 'createdAt'] }] }
 )
 
+export class ReturnRequest extends Model {
+  declare id: number
+  declare rmaNumber: string
+  declare orderId: number
+  declare userId: number
+  declare settlementMethod: 'original_wallet' | 'store_credit'
+  declare status: string
+  declare baseRefund: number
+  declare discountOffsetApplied: number
+  declare bonusAmount: number
+  declare creditedAmount: number
+  declare reconciliationCode: string
+  declare auditReference: string | null
+  declare treasuryReference: string | null
+  declare createdAt: Date
+}
+
+ReturnRequest.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    rmaNumber: { type: DataTypes.STRING(32), allowNull: false, unique: true },
+    orderId: { type: DataTypes.INTEGER, allowNull: false },
+    userId: { type: DataTypes.INTEGER, allowNull: false },
+    settlementMethod: { type: DataTypes.ENUM('original_wallet', 'store_credit'), allowNull: false },
+    status: { type: DataTypes.STRING(32), allowNull: false, defaultValue: 'Processed' },
+    baseRefund: { type: DataTypes.FLOAT, allowNull: false },
+    discountOffsetApplied: { type: DataTypes.FLOAT, allowNull: false, defaultValue: 0 },
+    bonusAmount: { type: DataTypes.FLOAT, allowNull: false, defaultValue: 0 },
+    creditedAmount: { type: DataTypes.FLOAT, allowNull: false },
+    reconciliationCode: { type: DataTypes.STRING(128), allowNull: false },
+    auditReference: { type: DataTypes.STRING(128), allowNull: true },
+    treasuryReference: { type: DataTypes.STRING(128), allowNull: true }
+  },
+  {
+    sequelize,
+    modelName: 'ReturnRequest',
+    tableName: 'ReturnRequests',
+    indexes: [
+      { fields: ['orderId', 'createdAt'] },
+      { fields: ['userId', 'createdAt'] }
+    ]
+  }
+)
+
+export class ReturnItem extends Model {
+  declare id: number
+  declare returnRequestId: number
+  declare orderItemId: number
+  declare quantity: number
+  declare reason: string
+  declare unitPrice: number
+}
+
+ReturnItem.init(
+  {
+    id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
+    returnRequestId: { type: DataTypes.INTEGER, allowNull: false },
+    orderItemId: { type: DataTypes.INTEGER, allowNull: false },
+    quantity: { type: DataTypes.INTEGER, allowNull: false },
+    reason: { type: DataTypes.STRING(40), allowNull: false },
+    unitPrice: { type: DataTypes.FLOAT, allowNull: false }
+  },
+  {
+    sequelize,
+    modelName: 'ReturnItem',
+    tableName: 'ReturnItems',
+    indexes: [
+      { fields: ['returnRequestId'] },
+      { fields: ['orderItemId'] }
+    ]
+  }
+)
+
+export class OrderSettlementState extends Model {
+  declare orderId: number
+  declare discountReclaimed: boolean
+  declare totalRefunded: number
+}
+
+OrderSettlementState.init(
+  {
+    orderId: { type: DataTypes.INTEGER, primaryKey: true },
+    discountReclaimed: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+    totalRefunded: { type: DataTypes.FLOAT, allowNull: false, defaultValue: 0 }
+  },
+  { sequelize, modelName: 'OrderSettlementState', tableName: 'OrderSettlementStates' }
+)
+
+export class AccountLedgerState extends Model {
+  declare userId: number
+  declare promoReinstatementCount: number
+  declare cumulativeAdjustmentDelta: number
+}
+
+AccountLedgerState.init(
+  {
+    userId: { type: DataTypes.INTEGER, primaryKey: true },
+    promoReinstatementCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    cumulativeAdjustmentDelta: { type: DataTypes.FLOAT, allowNull: false, defaultValue: 0 }
+  },
+  { sequelize, modelName: 'AccountLedgerState', tableName: 'AccountLedgerStates' }
+)
+
 // Associations
 User.hasOne(Wallet, { foreignKey: 'userId' })
 Wallet.belongsTo(User, { foreignKey: 'userId' })
@@ -522,6 +625,10 @@ User.hasMany(Order, { foreignKey: 'userId', as: 'orders' })
 Order.belongsTo(User, { foreignKey: 'userId' })
 Order.hasMany(OrderItem, { foreignKey: 'orderId', as: 'items' })
 OrderItem.belongsTo(Order, { foreignKey: 'orderId' })
+Order.hasMany(ReturnRequest, { foreignKey: 'orderId', as: 'returnRequests' })
+ReturnRequest.belongsTo(Order, { foreignKey: 'orderId' })
+ReturnRequest.hasMany(ReturnItem, { foreignKey: 'returnRequestId', as: 'items' })
+ReturnItem.belongsTo(ReturnRequest, { foreignKey: 'returnRequestId' })
 
 User.hasMany(WishlistItem, { foreignKey: 'userId', as: 'wishlistItems' })
 WishlistItem.belongsTo(User, { foreignKey: 'userId' })
